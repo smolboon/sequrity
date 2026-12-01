@@ -1,0 +1,27 @@
+name: Validate sequrity.md
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+permissions: {}
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+        with:
+          persist-credentials: false
+
+      - name: Install ripgrep and PyYAML
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ripgrep python3-yaml
+
+      - name: Run full sequrity.md QA suite
+        run: python3 scripts/validate_sequrity.py
