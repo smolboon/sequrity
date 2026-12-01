@@ -1,26 +1,42 @@
 #!/usr/bin/env python3
-"""Self-contained CI quality gate for sequrity.md.
+"""Self-contained CI quality gate for sequrity.md, sequrity-lite.md, and workflows.
 
 Verifies:
-1. Balanced code fences and Markdown table column consistency
+1. Balanced code fences and Markdown table column consistency in sequrity.md
 2. 100% valid internal GFM #anchor links (0 broken)
 3. Exact convergence of H2 & H3 L###-L### slicing coordinates
 4. Syntax validation of all bash, python, yaml, json, and xml fenced blocks
 5. Live piped-stdin execution of all standalone `rg` commands (0 rc=2, 0 sequrity.md self-hits)
-6. Live verification of the `sequrity_slice` helper on sample security & GRC modules
-7. Zero unpinned `actions/*@vN` tags and zero LLM/vendor lock-in in the operational body
+6. Exhaustive verification of the `sequrity_slice` 1-liner extracted from sequrity.md across ALL Parts & H3 modules
+7. §3.2 Secret Regex Suite: compilation, synthetic positive/negative matches, and 20 KB ReDoS latency check (<50ms)
+8. sequrity-lite.md validation (balanced fences, tables, <15K token budget, 0 vendor lock-in pre-Attribution)
+9. Strict self-audit of .github/workflows/*.yml (valid YAML, permissions: {}, 40-char SHA pins, persist-credentials: false)
+10. Playbook hygiene: zero unpinned `actions/*@vN` tags and zero LLM/vendor lock-in in the operational body
 """
+from __future__ import annotations
+
 import ast
 import json
 import re
 import shutil
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "sequrity.md"
+LITE_DOC = ROOT / "sequrity-lite.md"
+WORKFLOWS_DIR = ROOT / ".github" / "workflows"
+
+sys.path.insert(0, str(ROOT / "scripts"))
+import sequrity_cli as cli  # noqa: E402
+
+VENDOR_PAT = re.compile(
+    r"\b(claude|antigravity|codex|opencode|hermes|copilot|opus|sonnet|gemini|chatgpt)\b|CLAUDE\.md",
+    re.IGNORECASE,
+)
 
 
 def github_slug(heading_text: str) -> str:
@@ -51,6 +67,155 @@ def check_yaml(code: str) -> str | None:
         )
         return None if r.returncode == 0 else r.stderr.strip()
     return "Neither PyYAML nor ruby available to validate YAML"
+
+
+def validate_markdown_tables(lines: list[str], label: str, errors: list[str]) -> None:
+    in_code = False
+    prev_cols: int | None = None
+    for i, line in enumerate(lines, 1):
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            prev_cols = None
+            continue
+        if in_code:
+            continue
+        s = line.strip()
+        if s.startswith("|") and s.endswith("|"):
+            cols = len(re.findall(r"(?<!\\)\|", s)) - 1
+            if prev_cols is not None and cols != prev_cols:
+                errors.append(f"{label} L{i}: Markdown table column mismatch ({cols} vs {prev_cols})")
+            prev_cols = cols
+        else:
+            prev_cols = None
+
+
+def verify_secret_regex_suite(mod_32: str, errors: list[str]) -> tuple[int, float]:
+    """Dynamically extract §3.2 regexes, verify compilation, synthetic matches, and ReDoS latency."""
+    patterns: list[str] = []
+
+    # 1. Extract the combined `rg` alternation regex from §3.2
+    m_rg = re.search(r"rg\s+[^\n]*?'([^']+)'\s+\.", mod_32)
+    if not m_rg:
+        errors.append("§3.2: failed to extract combined `rg` secret regex")
+        return 0, 0.0
+    combined_rg_pat = m_rg.group(1)
+    patterns.append(combined_rg_pat)
+
+    # 2. Extract individual table patterns (column 3 of the High-Signal catalog table)
+    for line in mod_32.splitlines():
+        s = line.strip()
+        if s.startswith("| **") and s.endswith("|"):
+            cols = [c.strip() for c in re.split(r"(?<!\\)\|", s)[1:-1]]
+            if len(cols) >= 3:
+                for raw_pat in re.findall(r"`([^`]+)`", cols[2]):
+                    patterns.append(raw_pat.replace(r"\|", "|"))
+
+    compiled: list[tuple[str, re.Pattern[str]]] = []
+    for pat in patterns:
+        try:
+            compiled.append((pat, re.compile(pat)))
+        except re.error as e:
+            errors.append(f"§3.2 regex compile error ({pat[:60]}): {e}")
+
+    if not compiled:
+        return 0, 0.0
+
+    # Construct synthetic test fixtures dynamically so push-protection never sees literal secrets
+    rg_compiled = compiled[0][1]
+    positives = {
+        "aws_akia": "AKIA" + "0123456789ABCDEF",
+        "aws_sts_v2": "FwoGZXIv" + "A1b2C3d4" * 6,
+        "gh_classic": "ghp_" + "aB3d" * 9,
+        "gh_fine_pat": "github_pat_" + "A1b2C3d4E5" * 8 + "Xy",
+        "stripe_live": "sk_live_" + "0123456789abcdefABCDEF12",
+        "anthropic": "sk-ant-api03-" + "aB12_-" * 14,
+        "openai_proj": "sk-proj-" + "Ab12_-" * 8,
+        "openai_legacy": "sk-" + "A" * 20 + "T3BlbkFJ" + "B" * 20,
+        "slack_72c": "xoxb-" + "123456789012" + "-" + "1234567890123" + "-" + "A" * 45,
+        "slack_refresh": "xoxe.xoxb-1-" + "AbCdEf0123456789",
+        "pypi_prod": "pypi-AgE" + "IcHlwaS5vcmc" + "A" * 52 + "-",
+        "pypi_test": "pypi-AgE" + "NdGVzdC5weXBpLm9yZw" + "B" * 52 + "-",
+        "pem_key": "-----BEGIN " + "OPENSSH PRIVATE KEY-----",
+    }
+    for name, token in positives.items():
+        if not rg_compiled.search(token):
+            errors.append(f"§3.2 combined rg regex missed synthetic positive '{name}'")
+        # Also verify at least one individual table regex matches it (incl. trailing '-' base64url)
+        if not any(rx.search(token) for _, rx in compiled[1:]):
+            errors.append(f"§3.2 table regex catalog missed synthetic positive '{name}'")
+
+    negatives = {
+        "short_string": "const apiKey = process.env.API_KEY;",
+        "benign_url": "https://example.com/v1/users/profile?page=2",
+        "stripe_test": "sk_test_" + "0123456789abcdefABCDEF12",
+        "fake_short_gh": "ghp_tooshort",
+        "plain_text": "normal english documentation paragraph with hyphens-and_underscores",
+    }
+    for name, sample in negatives.items():
+        if rg_compiled.search(sample):
+            errors.append(f"§3.2 combined rg regex false-matched benign sample '{name}'")
+
+    # 20 KB adversarial minified-JS ReDoS timing benchmark (must complete < 50ms per regex)
+    adversarial = ("var a='" + "A" * 90 + "-'; " + "https://x:y" + "z" * 40 + "/") * 130
+    max_ms = 0.0
+    for pat, rx in compiled:
+        t0 = time.perf_counter()
+        rx.search(adversarial)
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        if elapsed_ms > max_ms:
+            max_ms = elapsed_ms
+        if elapsed_ms > 50.0:
+            errors.append(f"§3.2 ReDoS latency breach ({elapsed_ms:.1f}ms > 50ms) on pattern: {pat[:60]}")
+
+    return len(compiled), max_ms
+
+
+def verify_lite_edition(errors: list[str]) -> tuple[int, int]:
+    if not LITE_DOC.is_file():
+        errors.append("sequrity-lite.md is missing")
+        return 0, 0
+    txt = LITE_DOC.read_text(encoding="utf-8")
+    lines = txt.splitlines()
+    raw_bytes = len(txt.encode("utf-8"))
+    est_tokens = raw_bytes // 4
+
+    fences = sum(1 for l in lines if l.strip().startswith("```"))
+    if fences % 2 != 0:
+        errors.append(f"sequrity-lite.md has unbalanced code fences ({fences})")
+    validate_markdown_tables(lines, "sequrity-lite.md", errors)
+
+    if est_tokens > 15_000 or raw_bytes > 60_000:
+        errors.append(f"sequrity-lite.md exceeds compact budget ({raw_bytes} B / ~{est_tokens} tok)")
+
+    pre_attr = txt.split("## 6. Attribution")[0]
+    for i, line in enumerate(pre_attr.splitlines(), 1):
+        if VENDOR_PAT.search(line):
+            errors.append(f"sequrity-lite.md L{i}: vendor/LLM lock-in term found: {line.strip()[:100]}")
+
+    return len(lines), est_tokens
+
+
+def verify_workflows(errors: list[str]) -> int:
+    wf_files = sorted(WORKFLOWS_DIR.glob("*.y*ml")) if WORKFLOWS_DIR.is_dir() else []
+    if not wf_files:
+        errors.append("No GitHub Actions workflows found in .github/workflows/")
+        return 0
+    for wf in wf_files:
+        txt = wf.read_text(encoding="utf-8")
+        err = check_yaml(txt)
+        if err:
+            errors.append(f"{wf.name}: YAML syntax error: {err[:120]}")
+        if not re.search(r"^permissions:\s*\{\s*\}\s*$", txt, re.M):
+            errors.append(f"{wf.name}: missing top-level `permissions: {{}}`")
+        if "actions/checkout@" in txt and "persist-credentials: false" not in txt:
+            errors.append(f"{wf.name}: actions/checkout missing `persist-credentials: false`")
+        for m in re.finditer(r"^\s*-?\s*uses:\s*([^\s#]+)", txt, re.M):
+            ref = m.group(1).strip("'\"")
+            if ref.startswith("./"):
+                continue
+            if not re.search(r"@[0-9a-f]{40}$", ref):
+                errors.append(f"{wf.name}: unpinned action reference (must be 40-char SHA): {ref}")
+    return len(wf_files)
 
 
 def main() -> int:
@@ -108,33 +273,18 @@ def main() -> int:
             anchor = m.group(1)
             if anchor not in slug_to_line:
                 errors.append(f"L{i}: broken internal anchor #{anchor}")
-        # Verify exact L### start coordinates in Slicing Table & TOC entries
         m_coord = re.search(r"\]\(#([^)]+)\)\*{0,2}\s*(?:\|\s*[^|]+\|\s*|—\s*)`L(\d+)–L(\d+)`", line)
         if m_coord:
             coord_count += 1
             slug, doc_start, doc_end = m_coord.group(1), int(m_coord.group(2)), int(m_coord.group(3))
             actual_start = slug_to_line.get(slug)
             if actual_start != doc_start or doc_end < doc_start or doc_end > len(lines):
-                errors.append(f"L{i}: stale line coordinate for #{slug}: documented L{doc_start}–L{doc_end}, actual start L{actual_start}")
+                errors.append(
+                    f"L{i}: stale line coordinate for #{slug}: documented L{doc_start}–L{doc_end}, actual start L{actual_start}"
+                )
 
     # 3. Validate Markdown table column counts
-    in_code = False
-    prev_cols: int | None = None
-    for i, line in enumerate(lines, 1):
-        if line.strip().startswith("```"):
-            in_code = not in_code
-            prev_cols = None
-            continue
-        if in_code:
-            continue
-        s = line.strip()
-        if s.startswith("|") and s.endswith("|"):
-            cols = len(re.findall(r"(?<!\\)\|", s)) - 1
-            if prev_cols is not None and cols != prev_cols:
-                errors.append(f"L{i}: Markdown table column mismatch ({cols} vs {prev_cols})")
-            prev_cols = cols
-        else:
-            prev_cols = None
+    validate_markdown_tables(lines, "sequrity.md", errors)
 
     # 4. Syntax-check bash, python, yaml, json, xml blocks
     counts = {"bash": 0, "python": 0, "yaml": 0, "json": 0, "xml": 0}
@@ -195,33 +345,60 @@ def main() -> int:
                     ):
                         errors.append(f"L{sl + offset}: rg self-hit on sequrity.md: {s[:80]}")
 
-    # 6. Verify `sequrity_slice` helper extracts cleanly
-    slice_cmd = (
-        "sequrity_slice() { awk -v id=\"$1\" 'BEGIN{p=0} /^#{2,3} /{if(p) exit; if($2==id) p=1} p{print}' sequrity.md; }; "
-        "sequrity_slice 7.12 | head -n 1 && sequrity_slice 9B.1 | head -n 1"
-    )
-    r_slice = subprocess.run(["bash", "-c", slice_cmd], cwd=str(ROOT), capture_output=True, text=True)
-    if r_slice.returncode != 0 or "### 7.12" not in r_slice.stdout or "### 9B.1" not in r_slice.stdout:
-        errors.append(f"sequrity_slice helper check failed: {r_slice.stdout!r} {r_slice.stderr!r}")
+    # 6. Exhaustive `sequrity_slice` verification across ALL Parts & ALL H3 modules
+    parts, modules = cli.parse_playbook_sections(DOC)
+    slice_defs = [l.strip() for l in lines if l.strip().startswith("sequrity_slice()")]
+    slices_verified = 0
+    if not slice_defs:
+        errors.append("sequrity_slice() helper definition not found in sequrity.md")
+    else:
+        slice_def = slice_defs[0]
+        for kind, mapping in (("Part", parts), ("Module", modules)):
+            for cid, expected in mapping.items():
+                r_sl = subprocess.run(
+                    ["bash", "-c", f"{slice_def}\nsequrity_slice {cid}"],
+                    cwd=str(ROOT),
+                    capture_output=True,
+                    text=True,
+                )
+                out_l = r_sl.stdout.splitlines()
+                while out_l and out_l[-1].strip() in ("", "---"):
+                    out_l.pop()
+                exp_l = expected.splitlines()
+                fences = sum(1 for l in out_l if l.strip().startswith("```"))
+                if r_sl.returncode != 0 or out_l != exp_l or fences % 2 != 0:
+                    errors.append(
+                        f"sequrity_slice {kind} {cid} failed (rc={r_sl.returncode}, "
+                        f"got {len(out_l)}L vs {len(exp_l)}L, fences={fences})"
+                    )
+                else:
+                    slices_verified += 1
 
-    # 7. Hygiene: zero unpinned actions/*@vN and zero LLM/vendor lock-in pre-10.3
+    # 7. Automated §3.2 Secret Regex Suite (compile + synthetic matches + ReDoS timing)
+    regex_count, max_redos_ms = verify_secret_regex_suite(modules.get("3.2", ""), errors)
+
+    # 8. Validate sequrity-lite.md
+    lite_lines, lite_toks = verify_lite_edition(errors)
+
+    # 9. Strict self-audit of .github/workflows/*.yml
+    wf_count = verify_workflows(errors)
+
+    # 10. Hygiene: zero unpinned actions/*@vN and zero LLM/vendor lock-in pre-10.3
     unpinned = re.findall(r"uses:\s*actions/[A-Za-z0-9_-]+@v\d+", txt)
     if unpinned:
         errors.append(f"Unpinned GitHub Actions tags found: {unpinned}")
 
     body_pre_attr = txt.split("### 10.3 Attribution")[0]
-    vendor_pat = re.compile(
-        r"\b(claude|antigravity|codex|opencode|hermes|copilot|opus|sonnet|gemini|chatgpt)\b|CLAUDE\.md",
-        re.IGNORECASE,
-    )
     for i, line in enumerate(body_pre_attr.splitlines(), 1):
-        if vendor_pat.search(line):
+        if VENDOR_PAT.search(line):
             errors.append(f"L{i}: vendor/LLM lock-in term found outside Part 10.3: {line.strip()[:100]}")
 
     print(
-        f"sequrity.md QA: {len(lines):,} lines | {len(blocks)} blocks | "
-        f"{anchor_count} anchor links | {coord_count} exact L### coordinates | "
-        f"syntax={counts} | rg_live={rg_checked} | errors={len(errors)}"
+        f"sequrity QA: {len(lines):,}L | {len(blocks)} blocks | {anchor_count} anchors | "
+        f"{coord_count} coords | syntax={counts} | rg_live={rg_checked} | "
+        f"slices={slices_verified}/{len(parts) + len(modules)} | "
+        f"regex={regex_count} (max_redos={max_redos_ms:.2f}ms) | "
+        f"lite={lite_lines}L (~{lite_toks:,} tok) | workflows={wf_count} | errors={len(errors)}"
     )
     if errors:
         for e in errors:

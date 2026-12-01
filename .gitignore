@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+
+# sequrity audit runtime artifacts (never commit)
+.security-ledger.json
+.security-snapshots/
+engagement_journal.jsonl
+*-sequrity-bundle.md
+sequrity-bundle.md
+*.har
+*.pcap
