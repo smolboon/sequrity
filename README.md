@@ -2,7 +2,7 @@
 
 > **One Drop-In, 100% LLM-Agnostic Markdown File ([`sequrity.md`](./sequrity.md)) to Make Any Repository, App, or Codebase Secure, Exploit-Free & Audit-Ready.**
 
-**[`sequrity.md`](./sequrity.md)** consolidates **85 application/infrastructure/AI/Web3/cloud security hardening modules**, **16 operational workflows**, **681+ real-world vulnerability patterns**, and **36 global GRC & regulatory compliance frameworks** into **one self-contained, repo-adaptive file** — with zero proprietary plugins, zero slash-command runtime dependencies, and zero LLM vendor lock-in.
+**[`sequrity.md`](./sequrity.md)** consolidates **85 application/infrastructure/AI/Web3/cloud security hardening modules**, **16 operational workflows**, **608+ individually cited real-world vulnerability patterns**, and **36 global GRC & regulatory compliance frameworks** into **one self-contained, repo-adaptive file** — with zero proprietary plugins, zero slash-command runtime dependencies, and zero LLM vendor lock-in.
 
 ---
 
