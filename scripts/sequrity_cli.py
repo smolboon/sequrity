@@ -2,23 +2,28 @@
 """Zero-dependency CLI companion for sequrity.md (Python 3.10+ stdlib only).
 
 Subcommands:
-  profile <repo>   Fingerprint a repo and emit its filled Repo Profile Card + token savings
-  bundle  <repo>   Generate a custom repo-tailored .md playbook containing ONLY matched modules
-  slice   <ids..>  Extract exact Part (e.g., 7, 9A) or module (e.g., 2.7, 7.12, 9B.1) slices
-  list             List all available Part and module IDs with line/token sizes
-  diff    <repo>   Snapshot and diff a repo's security-relevant surface manifest
+  profile   <repo>   Fingerprint a repo and emit its filled Repo Profile Card + token savings
+  bundle    <repo>   Generate a custom repo-tailored .md playbook containing ONLY matched modules
+  pr-bundle <repo>   Generate a tiny git-diff-scoped PR Gate bundle (~90-97% context reduction)
+  scan      <repo>   Fast deterministic local pre-scanner with redacted text/JSON/SARIF 2.1.0 output
+  slice     <ids..>  Extract exact Part (e.g., 6, 7, 9A) or module (e.g., 2.7, 7.14, 9B.1) slices
+  list               List all available Part and module IDs with line/token sizes
+  diff      <repo>   Snapshot and diff a repo's security-relevant surface manifest
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fnmatch
 import json
 import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+CLI_VERSION = "1.2.0"
 DEFAULT_PLAYBOOK = Path(__file__).resolve().parent.parent / "sequrity.md"
 
 SKIP_DIRS = {
@@ -31,10 +36,12 @@ SKIP_DIRS = {
     "dist",
     "build",
     ".next",
+    ".nuxt",
     "target",
     ".security-snapshots",
     ".terraform",
     "coverage",
+    ".pytest_cache",
 }
 SKIP_FILES = {
     "sequrity.md",
@@ -84,48 +91,80 @@ MANIFEST_PATTERNS = {
     "kustomization.yaml",
     "Jenkinsfile",
     ".gitlab-ci.yml",
+    "wrangler.toml",
+    "wrangler.jsonc",
+    "serverless.yml",
+    "serverless.yaml",
+    "firestore.rules",
+    "storage.rules",
+    "database.rules.json",
     "SECURITY.md",
     "CHANGELOG.md",
 }
 
 # Signal regexes -> mapped security modules (exact §X.Y IDs) and compliance candidates (9X.Y)
+# Covers 100% of security modules (Parts 3-8) and 100% of all 36 GRC frameworks (Parts 9A-9C).
 SIGNAL_SPECS: list[tuple[str, re.Pattern[str], list[str], list[str]]] = [
-    ("nextjs", re.compile(r'"next"|from\s+["\']next/|["\']use server["\']|__NEXT_DATA__|dangerouslySetInnerHTML', re.I), ["7.4", "6.1", "6.2", "6.3"], []),
-    ("nodejs", re.compile(r'"express"|from\s+["\']express["\']|require\(["\']express["\']\)|express\(\)|fastify|nestjs|child_process', re.I), ["7.5", "7.1", "6.4"], []),
-    ("python_web", re.compile(r'\b(django|flask|fastapi|starlette|uvicorn)\b', re.I), ["7.11", "5.3", "5.4"], []),
-    ("go_rust_workers", re.compile(r'\bnet/http\b|gin\.Default|echo\.New|axum::|actix_web|\b(celery|bullmq|sidekiq)\b', re.I), ["7.12", "5.4"], []),
-    ("electron_ext", re.compile(r'BrowserWindow|nodeIntegration|contextIsolation|manifest_version|host_permissions', re.I), ["7.13", "6.1", "6.2"], []),
-    ("spring_java", re.compile(r'springframework|@RequestMapping|@SchemaMapping|actuator|ObjectInputStream', re.I), ["7.7", "5.4", "5.5"], []),
-    ("laravel_php", re.compile(r'\blaravel\b|Illuminate\\|\$_GET|\$_POST|\bunserialize\(', re.I), ["7.6", "5.4"], []),
-    ("dotnet_sp", re.compile(r'VIEWSTATE|machineKey|_vti_bin|System\.Web|ASP\.NET', re.I), ["7.8", "5.4"], []),
-    ("mobile_android", re.compile(r'AndroidManifest\.xml|android:exported|WebViewClient|SharedPreferences', re.I), ["7.9"], []),
-    ("mobile_ios", re.compile(r'NSAppTransportSecurity|kSecAttrAccessible|WKWebView|CFBundleURLTypes', re.I), ["7.10"], []),
-    ("auth_jwt_session", re.compile(r'jsonwebtoken|jwtVerify|jwks|\b(passport|cookie-parser|express-session|totp|webauthn)\b', re.I), ["4.1", "4.2", "4.3", "4.4", "4.7", "4.8", "4.9"], []),
-    ("oauth_saml", re.compile(r'\b(oauth|openid|openid-client|saml|passport-saml|onelogin|redirect_uri)\b', re.I), ["4.5", "4.6", "6.6"], []),
-    ("graphql", re.compile(r'\bgraphql\b|ApolloServer|spring-boot-starter-graphql|type\s+Mutation\b', re.I), ["7.2", "4.2"], []),
-    ("grpc_ws", re.compile(r'\bgrpc\b|socket\.io|\bWebSocket\b|grpc-gateway', re.I), ["7.3"], []),
-    ("sql_nosql_mq", re.compile(r'SELECT\s+.+?\s+FROM|sequelize|\bprisma\b|sqlalchemy|mongoose|mongodb|\$where|\b(redis|rabbitmq|amqp|kafka)\b', re.I), ["5.1", "8.4"], []),
-    ("exec_file_ssrf", re.compile(r'subprocess\.|execFile|child_process|multer|formidable|upload|webhook|fetch\(|axios\.|urllib|requests\.(get|post)', re.I), ["5.2", "5.6", "5.7", "5.8", "5.9"], []),
-    ("xml_templates", re.compile(r'DocumentBuilderFactory|lxml|defusedxml|jinja2|render_template|twig|freemarker|handlebars', re.I), ["5.3", "5.5"], []),
-    ("ai_llm_mcp", re.compile(r'\b(openai|anthropic|langchain|llamaindex|modelcontextprotocol|tool_choice|function_call)\b|\bmcp\b', re.I), ["8.1", "8.9"], ["9C.1", "9C.2", "9C.3"]),
+    ("nextjs", re.compile(r'"next"|from\s+["\']next/|["\']use server["\']|__NEXT_DATA__|dangerouslySetInnerHTML', re.I), ["7.4", "7.15", "6.1", "6.2", "6.3", "6.9"], []),
+    ("nodejs", re.compile(r'"express"|from\s+["\']express["\']|require\(["\']express["\']\)|express\(\)|fastify|nestjs|child_process', re.I), ["7.5", "7.15", "7.1", "6.4", "6.9"], []),
+    ("python_web", re.compile(r'\b(django|flask|fastapi|starlette|uvicorn)\b', re.I), ["7.11", "7.15", "5.3", "5.4", "5.10"], []),
+    ("go_rust_workers", re.compile(r'\bnet/http\b|gin\.Default|echo\.New|axum::|actix_web|\b(celery|bullmq|sidekiq)\b', re.I), ["7.12", "7.15", "5.4", "6.9"], []),
+    ("electron_ext", re.compile(r'BrowserWindow|nodeIntegration|contextIsolation|manifest_version|host_permissions', re.I), ["7.13", "7.15", "6.1", "6.2"], []),
+    ("supabase_baas", re.compile(r'supabase|postgrest|SUPABASE_SERVICE_ROLE_KEY|firestore\.rules|allow read, write:|database\.rules\.json', re.I), ["7.14", "7.15", "4.2", "8.4"], []),
+    ("serverless_edge", re.compile(r'wrangler\.toml|@cloudflare/workers|Deno\.serve|AuthType.*NONE|serverless\.yml|lambda_handler|aws_lambda_function', re.I), ["7.14", "7.15", "8.4", "8.5"], []),
+    ("spring_java", re.compile(r'springframework|@RequestMapping|@SchemaMapping|actuator|ObjectInputStream', re.I), ["7.7", "7.15", "5.4", "5.5", "5.10"], []),
+    ("laravel_php", re.compile(r'\blaravel\b|Illuminate\\|\$_GET|\$_POST|\bunserialize\(', re.I), ["7.6", "7.15", "5.4", "5.10"], []),
+    ("dotnet_sp", re.compile(r'VIEWSTATE|machineKey|_vti_bin|System\.Web|ASP\.NET', re.I), ["7.8", "7.15", "5.4"], []),
+    ("mobile_android", re.compile(r'AndroidManifest\.xml|android:exported|WebViewClient|SharedPreferences', re.I), ["7.9", "7.15"], []),
+    ("mobile_ios", re.compile(r'NSAppTransportSecurity|kSecAttrAccessible|WKWebView|CFBundleURLTypes', re.I), ["7.10", "7.15"], []),
+    ("surface_source_api", re.compile(r'openapi|swagger|sourceMappingURL|APP_DEBUG|DEBUG\s*=\s*True|/v1/|/api/v\d', re.I), ["3.3", "3.4", "7.1"], []),
+    ("auth_jwt_session", re.compile(r'jsonwebtoken|jwtVerify|jwks|\b(passport|cookie-parser|express-session|totp|webauthn)\b', re.I), ["4.1", "4.2", "4.3", "4.4", "4.7", "4.8", "4.9", "4.10"], []),
+    ("oauth_saml", re.compile(r'\b(oauth|openid|openid-client|saml|passport-saml|onelogin|redirect_uri)\b', re.I), ["4.5", "4.6", "4.10", "6.6"], []),
+    ("graphql", re.compile(r'\bgraphql\b|ApolloServer|spring-boot-starter-graphql|type\s+Mutation\b', re.I), ["7.2", "7.15", "4.2"], []),
+    ("grpc_ws", re.compile(r'\bgrpc\b|socket\.io|\bWebSocket\b|grpc-gateway', re.I), ["7.3", "7.15"], []),
+    ("sql_nosql_mq", re.compile(r'SELECT\s+.+?\s+FROM|sequelize|\bprisma\b|sqlalchemy|mongoose|mongodb|\$where|\b(redis|rabbitmq|amqp|kafka)\b', re.I), ["5.1", "5.10", "8.4"], []),
+    ("exec_file_ssrf", re.compile(r'subprocess\.|execFile|child_process|multer|formidable|upload|webhook|fetch\(|axios\.|urllib|requests\.(get|post)', re.I), ["5.2", "5.6", "5.7", "5.8", "5.9", "5.10"], []),
+    ("xml_templates", re.compile(r'DocumentBuilderFactory|lxml|defusedxml|jinja2|render_template|twig|freemarker|handlebars', re.I), ["5.3", "5.5", "5.10"], []),
+    ("ai_llm_mcp", re.compile(r'\b(openai|anthropic|langchain|llamaindex|modelcontextprotocol|tool_choice|function_call)\b|\bmcp\b', re.I), ["8.1", "8.9"], ["9C.1", "9C.2", "9C.3", "9C.12"]),
     ("rag_vector", re.compile(r'\b(pinecone|qdrant|weaviate|chromadb|pymilvus|pgvector)\b', re.I), ["8.2", "8.9"], []),
     ("web3_solidity", re.compile(r'pragma\s+solidity|\b(delegatecall|ecrecover|latestRoundData|ERC4626|UUPSUpgradeable|anchor_lang|viem|wagmi)\b', re.I), ["8.3", "8.9"], []),
-    ("cloud_iam", re.compile(r'@aws-sdk|aws-sdk|\bboto3\b|@google-cloud|@azure/|aws_s3_|aws_eks_|s3://|firebaseio', re.I), ["8.4", "8.5", "8.9"], []),
+    ("cloud_iam_iac", re.compile(r'@aws-sdk|aws-sdk|\bboto3\b|@google-cloud|@azure/|aws_s3_|aws_eks_|s3://|firebaseio|terraform|opentofu|\.tfstate', re.I), ["8.4", "8.5", "8.9"], []),
     ("k8s_docker", re.compile(r'kind:\s*(Deployment|Ingress|ClusterRole|NetworkPolicy)|docker-compose|cap_drop|automountServiceAccountToken', re.I), ["8.6", "8.9"], []),
     ("enterprise_idp", re.compile(r'\bentra\b|microsoftonline|\bokta\b|vcenter|fortigate|netscaler|globalprotect', re.I), ["8.7", "8.8"], []),
-    ("payments_fintech", re.compile(r'\b(stripe|braintree|adyen|card_number|cvv|iban|swift|mt103|iso20022|ledger|idempotencyKey|checkout)\b', re.I), ["6.7", "6.8", "7.2"], ["9C.4", "9C.5", "9C.6"]),
-    ("privacy_pii", re.compile(r'\b(ssn|social_sec|date_of_birth|gdpr|ccpa|sec-gpc|dpdpa|lgpd|pdpl|consent|data_subject|erasure)\b', re.I), [], ["9B.1", "9B.2", "9B.3"]),
+    ("payments_fintech", re.compile(r'\b(stripe|braintree|adyen|card_number|cvv|iban|swift|mt103|iso20022|dora|ledger|idempotencyKey|checkout)\b', re.I), ["6.7", "6.8", "7.2"], ["9C.4", "9C.5", "9C.6", "9C.12"]),
+    ("privacy_eu_us", re.compile(r'\b(ssn|social_sec|date_of_birth|gdpr|ccpa|cpra|sec-gpc|globalPrivacyControl|consent|data_subject|erasure)\b', re.I), [], ["9B.1", "9B.2", "9B.3"]),
+    ("privacy_india_dpdpa", re.compile(r'\b(dpdpa|dpbi|digilocker|aadhaar|data_principal|data_fiduciary)\b', re.I), [], ["9B.4"]),
+    ("privacy_latam_vn", re.compile(r'\b(lgpd|anpd|vn.?pdpl|decree.?356|vietnam.?pdpl)\b', re.I), [], ["9B.5", "9B.6"]),
+    ("privacy_mena", re.compile(r'\b(sdaia|nca.?ecc|sama|difc|adgm|cbuae|uae.?pdpl|saudi)\b', re.I), [], ["9B.7", "9B.8"]),
     ("healthcare_hipaa", re.compile(r'\b(hipaa|ephi|fhir|hl7|patient_id|icd10)\b', re.I), ["4.2"], ["9B.9"]),
-    ("a11y_ui", re.compile(r'aria-label|\bwcag\b|section.?508|axe-core', re.I), ["6.1", "6.5", "6.10"], ["9B.10", "9B.11"]),
-    ("export_gov_ot", re.compile(r'\b(itar|usml|ear99|5d002|fedramp|cmmc|fips|modbus|scada|opcua|nis2|eu-cra|tisax|sox)\b', re.I), ["3.5", "4.4"], ["9A.8", "9A.9", "9C.7", "9C.8", "9C.10", "9C.11"]),
+    ("a11y_esg", re.compile(r'aria-label|\bwcag\b|section.?508|axe-core|\b(csrd|esrs)\b', re.I), ["6.1", "6.5", "6.10"], ["9B.10", "9B.11", "9B.12"]),
+    ("uk_au_nz_gov", re.compile(r'\b(cyber.?essentials|ncsc|au.?ism|essential.?eight|nzism|apra)\b', re.I), [], ["9A.6", "9A.10", "9A.11"]),
+    ("sox_tisax", re.compile(r'\b(sox|icfr|sarbanes|tisax|vda.?isa)\b', re.I), [], ["9A.12", "9A.13"]),
+    ("export_gov_ot", re.compile(r'\b(itar|usml|ear99|5d002|fedramp|cmmc|fips|modbus|dnp3|scada|opcua|tsa|nis2|eu-cra)\b', re.I), ["3.5", "4.4"], ["9A.8", "9A.9", "9C.7", "9C.8", "9C.9", "9C.10", "9C.11", "9C.12"]),
 ]
+
+# Explicit jurisdiction -> GRC framework resolver (activates statutory overlays even if code lacks literal keywords)
+JURISDICTION_GRC_MAP: dict[str, list[str]] = {
+    "EU": ["9B.1", "9C.7", "9C.8"],
+    "UK": ["9B.1", "9A.6"],
+    "US-CA": ["9B.2"],
+    "US-FED": ["9A.4", "9A.8", "9B.11"],
+    "US-DOD": ["9A.4", "9A.9", "9C.10", "9C.11"],
+    "IN": ["9B.4"],
+    "BR": ["9B.5"],
+    "VN": ["9B.6"],
+    "SA": ["9B.7"],
+    "AE": ["9B.8"],
+    "AU": ["9A.10"],
+    "NZ": ["9A.11"],
+}
 
 # Tier priority order (lower number = audited earlier in Pass 1)
 MODULE_TIER: dict[str, int] = {
     "3.2": 1, "4.1": 1, "4.2": 1, "4.3": 1, "4.4": 1, "4.5": 1, "4.6": 1, "4.7": 1, "4.8": 1, "8.3": 1, "8.7": 1,
     "3.6": 2, "5.1": 2, "5.2": 2, "5.3": 2, "5.4": 2, "5.5": 2, "5.6": 2, "5.7": 2, "5.8": 2, "8.8": 2,
     "6.7": 3, "6.8": 3, "8.1": 3, "8.2": 3, "8.4": 3, "8.5": 3, "8.6": 3,
-    "7.4": 4, "7.5": 4, "7.6": 4, "7.7": 4, "7.8": 4, "7.9": 4, "7.10": 4, "7.11": 4, "7.12": 4, "7.13": 4,
+    "7.4": 4, "7.5": 4, "7.6": 4, "7.7": 4, "7.8": 4, "7.9": 4, "7.10": 4, "7.11": 4, "7.12": 4, "7.13": 4, "7.14": 4,
 }
 
 ORG_TIER_BASELINES: dict[str, list[str]] = {
@@ -133,6 +172,230 @@ ORG_TIER_BASELINES: dict[str, list[str]] = {
     "enterprise": ["9A.1", "9A.2", "9A.3", "9A.5", "9A.7"],
     "regulated": ["9A.1", "9A.2", "9A.3", "9A.4", "9A.5", "9A.7"],
 }
+
+SEV_RANK: dict[str, int] = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+
+# High-precision, ReDoS-safe deterministic pre-scanner rules (100% stdlib, zero external deps)
+SCAN_RULES: list[dict[str, Any]] = [
+    {
+        "id": "SEQ-SEC-001",
+        "title": "Hardcoded High-Signal Secret or Private Key",
+        "severity": "P0",
+        "cwe": "CWE-798",
+        "module": "3.2",
+        "controls": "SOC2:CC6.1 | ISO27001:A.8.24 | PCI:3.5.1",
+        "globs": ["*"],
+        "redact": True,
+        "regex": re.compile(
+            r"(?:AKIA|ASIA)[0-9A-Z]{16}"
+            r"|FwoGZXIv[A-Za-z0-9/+=_-]{40,}"
+            r"|gh[pousr]_[A-Za-z0-9]{36,}"
+            r"|github_pat_[A-Za-z0-9_]{82}"
+            r"|(?:sk|rk)_live_[0-9A-Za-z]{24,}"
+            r"|sk-ant-(?:api03|admin01)-[A-Za-z0-9_-]{80,}"
+            r"|sk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{40,}"
+            r"|sk-[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20}"
+            r"|xox[baprs]-[0-9]{10,13}-[0-9]{10,13}(?:-[0-9]{10,13})?-[A-Za-z0-9]{24,}"
+            r"|pypi-AgE(?:IcHlwaS5vcmc|NdGVzdC5weXBpLm9yZw)[A-Za-z0-9_-]{50,}"
+            r"|-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP |ENCRYPTED )?PRIVATE KEY-----"
+        ),
+        "remediation": "Revoke/rotate immediately, move to a secret manager or OIDC federation, and enable gitleaks/trufflehog pre-commit (§3.2).",
+    },
+    {
+        "id": "SEQ-BAAS-001",
+        "title": "Supabase Service-Role Key Exposed in Client-Side Env/Code",
+        "severity": "P0",
+        "cwe": "CWE-798",
+        "module": "7.14",
+        "controls": "OWASP:A01 | SOC2:CC6.1 | ISO27001:A.8.3",
+        "globs": ["*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.env*", "*.json"],
+        "redact": False,
+        "regex": re.compile(r"\b(?:NEXT_PUBLIC|VITE|EXPO_PUBLIC|REACT_APP)_[A-Z0-9_]*SERVICE_ROLE\b"),
+        "remediation": "Never prefix Supabase service_role keys with public client env prefixes; keep service_role strictly server-side behind RLS-enforced APIs (§7.14).",
+    },
+    {
+        "id": "SEQ-BAAS-002",
+        "title": "Unrestricted Public Firebase Rules (allow read, write: if true)",
+        "severity": "P0",
+        "cwe": "CWE-284",
+        "module": "7.14",
+        "controls": "OWASP:A01 | SOC2:CC6.3 | ISO27001:A.8.3",
+        "globs": ["*firestore.rules", "*storage.rules", "*.rules"],
+        "redact": False,
+        "regex": re.compile(r"allow\s+(?:read\s*,\s*write|write)\s*:\s*if\s+true\b"),
+        "remediation": "Replace `if true` with explicit `request.auth.uid == resource.data.ownerId` / tenant claim predicates and test with Firebase Rules Emulator (§7.14).",
+    },
+    {
+        "id": "SEQ-BAAS-003",
+        "title": "Unauthenticated AWS Lambda Function URL (AuthType: NONE)",
+        "severity": "P1",
+        "cwe": "CWE-306",
+        "module": "7.14",
+        "controls": "OWASP:A01 | SOC2:CC6.1 | CIS-Cloud",
+        "globs": ["*.yml", "*.yaml", "*.tf", "*.json"],
+        "redact": False,
+        "regex": re.compile(r"""(?:AuthType|authorization_type)\s*[:=]\s*["']?NONE["']?"""),
+        "remediation": "Set `authorization_type = AWS_IAM` or enforce verified JWT/HMAC authentication inside the handler (§7.14, §8.4).",
+    },
+    {
+        "id": "SEQ-PY-001",
+        "title": "Unsafe Python Subprocess Shell Invocation (shell=True)",
+        "severity": "P1",
+        "cwe": "CWE-78",
+        "module": "5.2",
+        "controls": "OWASP:A03 | SOC2:CC6.6 | PCI:6.2.4",
+        "globs": ["*.py"],
+        "redact": False,
+        "regex": re.compile(r"subprocess\.(?:run|Popen|call|check_call|check_output)\([^)]*shell\s*=\s*True"),
+        "remediation": "Pass an argv list with `shell=False` and validate arguments against a strict allowlist (§5.2).",
+    },
+    {
+        "id": "SEQ-PY-002",
+        "title": "Unsafe Python Deserialization (pickle / yaml.load / torch.load)",
+        "severity": "P0",
+        "cwe": "CWE-502",
+        "module": "5.4",
+        "controls": "OWASP:A08 | SOC2:CC6.6 | ISO27001:A.8.28",
+        "globs": ["*.py"],
+        "redact": False,
+        "regex": re.compile(
+            r"\bpickle\.loads?\("
+            r"|\byaml\.load\((?:(?!SafeLoader|CSafeLoader)[^)])*\)"
+            r"|\btorch\.load\((?:(?!weights_only\s*=\s*True)[^)])*\)"
+        ),
+        "remediation": "Use JSON/Protobuf/`yaml.safe_load()`/`safetensors` or `torch.load(..., weights_only=True)` (§5.4).",
+    },
+    {
+        "id": "SEQ-JS-001",
+        "title": "Raw HTML Injection Sink (dangerouslySetInnerHTML / innerHTML)",
+        "severity": "P1",
+        "cwe": "CWE-79",
+        "module": "6.1",
+        "controls": "OWASP:A03 | SOC2:CC6.6 | PCI:6.2.4",
+        "globs": ["*.js", "*.jsx", "*.ts", "*.tsx", "*.vue", "*.svelte"],
+        "redact": False,
+        "regex": re.compile(r"dangerouslySetInnerHTML|\binnerHTML\s*="),
+        "remediation": "Render plain text or sanitize strictly with DOMPurify before inserting HTML and enforce nonce CSP (§6.1).",
+    },
+    {
+        "id": "SEQ-EL-001",
+        "title": "Insecure Electron Renderer Isolation (nodeIntegration / contextIsolation)",
+        "severity": "P0",
+        "cwe": "CWE-94",
+        "module": "7.13",
+        "controls": "OWASP:A05 | CRA:AnnexI.I",
+        "globs": ["*.js", "*.ts", "*.mjs", "*.cjs"],
+        "redact": False,
+        "regex": re.compile(r"\b(?:nodeIntegration\s*:\s*true|contextIsolation\s*:\s*false|webSecurity\s*:\s*false)\b"),
+        "remediation": "Set `nodeIntegration: false`, `contextIsolation: true`, `sandbox: true`, and `webSecurity: true` on every BrowserWindow (§7.13).",
+    },
+    {
+        "id": "SEQ-JWT-001",
+        "title": "Insecure JWT Verification (alg: none or verify_signature: False)",
+        "severity": "P0",
+        "cwe": "CWE-347",
+        "module": "4.4",
+        "controls": "OWASP:A07 | SOC2:CC6.1 | ISO27001:A.8.24",
+        "globs": ["*.py", "*.js", "*.ts", "*.go", "*.java", "*.rb", "*.php"],
+        "redact": False,
+        "regex": re.compile(
+            r"""verify_signature["']?\s*:\s*False"""
+            r"""|algorithms\s*[:=]\s*\[[^\]]*["']none["']"""
+            r"""|jwt\.decode\([^)]*verify\s*=\s*False"""
+        ),
+        "remediation": "Always verify JWT signatures with an explicit single-family `algorithms` allowlist and check `iss`/`aud`/`exp` (§4.4).",
+    },
+    {
+        "id": "SEQ-SQL-001",
+        "title": "Unsafe Raw ORM Query Helper ($queryRawUnsafe / $executeRawUnsafe)",
+        "severity": "P0",
+        "cwe": "CWE-89",
+        "module": "5.1",
+        "controls": "OWASP:A03 | SOC2:CC6.6 | PCI:6.2.4",
+        "globs": ["*.js", "*.ts", "*.tsx", "*.mjs"],
+        "redact": False,
+        "regex": re.compile(r"\$(?:queryRawUnsafe|executeRawUnsafe)\("),
+        "remediation": "Replace with parameterized Prisma `$queryRaw` tagged templates or typed query builders (§5.1, §7.4).",
+    },
+    {
+        "id": "SEQ-K8S-001",
+        "title": "Privileged Container or Docker Socket Mount",
+        "severity": "P0",
+        "cwe": "CWE-250",
+        "module": "8.6",
+        "controls": "CIS-K8s | SOC2:CC6.6 | ISO27001:A.8.20",
+        "globs": ["*.yml", "*.yaml"],
+        "redact": False,
+        "regex": re.compile(r"^\s*privileged\s*:\s*true\b|/var/run/docker\.sock|^\s*hostPID\s*:\s*true\b"),
+        "remediation": "Remove `privileged: true`, `hostPID`, and `docker.sock` mounts; enforce `runAsNonRoot: true`, `readOnlyRootFilesystem: true`, and `drop: [ALL]` (§8.6).",
+    },
+    {
+        "id": "SEQ-IAC-001",
+        "title": "IMDSv1 Enabled or Unencrypted Terraform State/Storage",
+        "severity": "P1",
+        "cwe": "CWE-200",
+        "module": "8.4",
+        "controls": "CIS-Cloud | SOC2:CC6.6 | ISO27001:A.8.20",
+        "globs": ["*.tf"],
+        "redact": False,
+        "regex": re.compile(r"""http_tokens\s*=\s*"optional"|publicly_accessible\s*=\s*true|acl\s*=\s*"public-read(?:-write)?" """.strip()),
+        "remediation": "Enforce `http_tokens = \"required\"` (`hop_limit = 1`), private DB networking, and S3 Block Public Access (§8.4).",
+    },
+    {
+        "id": "SEQ-IAC-002",
+        "title": "World-Open 0.0.0.0/0 Ingress on Sensitive Port in Terraform",
+        "severity": "P1",
+        "cwe": "CWE-284",
+        "module": "8.4",
+        "controls": "CIS-Cloud | SOC2:CC6.6 | PCI:1.3",
+        "globs": ["*.tf"],
+        "redact": False,
+        "regex": re.compile(r"""cidr_blocks\s*=\s*\[\s*"0\.0\.0\.0/0"\s*\]"""),
+        "remediation": "Restrict security-group CIDRs to private VPC subnets, bastion/VPN CIDRs, or load-balancer security groups — never 0.0.0.0/0 on DB/SSH/admin ports (§8.4).",
+    },
+]
+
+# Metadata for dedicated GitHub Actions workflow analyzer rules
+WORKFLOW_RULE_META: dict[str, dict[str, str]] = {
+    "SEQ-CI-001": {
+        "title": "pull_request_target With Untrusted PR Head Checkout (CI RCE)",
+        "severity": "P0",
+        "cwe": "CWE-829",
+        "module": "3.6",
+        "controls": "SLSA | SOC2:CC8.1 | ISO27001:A.8.25",
+        "remediation": "Never check out `github.event.pull_request.head` inside `pull_request_target`; split untrusted PR execution from privileged `workflow_run` (§3.6).",
+    },
+    "SEQ-CI-002": {
+        "title": "GitHub Action Referenced by Mutable Tag/Branch Instead of 40-Char SHA",
+        "severity": "P1",
+        "cwe": "CWE-829",
+        "module": "3.6",
+        "controls": "SLSA | SOC2:CC8.1 | ISO27001:A.8.25",
+        "remediation": "Pin every external `uses:` action to a full 40-character commit SHA with a version comment (§3.6).",
+    },
+    "SEQ-CI-003": {
+        "title": "Untrusted github.event Expression Interpolated Directly in Shell run:",
+        "severity": "P0",
+        "cwe": "CWE-78",
+        "module": "3.6",
+        "controls": "OWASP:A03 | SOC2:CC8.1 | ISO27001:A.8.25",
+        "remediation": "Pass untrusted event fields via `env:` variables and double-quote them inside `run:` scripts (§3.6).",
+    },
+    "SEQ-CI-004": {
+        "title": "GitHub Actions Workflow Missing Explicit Top-Level permissions:",
+        "severity": "P2",
+        "cwe": "CWE-250",
+        "module": "3.6",
+        "controls": "SLSA | SOC2:CC6.3 | ISO27001:A.8.25",
+        "remediation": "Declare top-level `permissions: {}` and grant minimal job-level scopes (`contents: read`) (§3.6).",
+    },
+}
+
+
+def redact_secret(value: str) -> str:
+    if len(value) <= 10 or "PRIVATE KEY" in value:
+        return "<REDACTED>"
+    return f"{value[:4]}****{value[-4:]}"
 
 
 def parse_playbook_sections(playbook_path: Path) -> tuple[dict[str, str], dict[str, str]]:
@@ -163,7 +426,6 @@ def parse_playbook_sections(playbook_path: Path) -> tuple[dict[str, str], dict[s
             end -= 1
         parts[pid] = "\n".join(lines[start:end])
 
-    # Build combined boundary list for H3 end lines
     all_boundaries = sorted([pos for _, pos in h2_starts] + [pos for _, pos in h3_starts])
     modules: dict[str, str] = {}
     for mid, start in h3_starts:
@@ -177,20 +439,39 @@ def parse_playbook_sections(playbook_path: Path) -> tuple[dict[str, str], dict[s
 
 
 def extract_prompt(parts: dict[str, str], prompt_letter: str) -> str:
-    """Extract Prompt A–F from Part 0."""
+    """Extract Prompt A-F from Part 0."""
     p0 = parts.get("0", "")
     pat = re.compile(rf"(#### Prompt {re.escape(prompt_letter.upper())}\b.*?```.*?```)", re.S)
     m = pat.search(p0)
     return m.group(1).strip() if m else ""
 
 
-def scan_repo(repo_path: Path, org_tier: str = "startup") -> dict[str, Any]:
-    """Safely profile a repository without following escaping symlinks or scanning sequrity.md."""
-    root = repo_path.resolve()
-    manifests: list[str] = []
-    workflows: list[str] = []
-    signal_hits: dict[str, int] = {name: 0 for name, _, _, _ in SIGNAL_SPECS}
-    files_scanned = 0
+def _iter_safe_repo_files(root: Path, only_files: list[str] | None = None) -> list[tuple[str, Path]]:
+    """Yield (rel_posix_path, path) safely without escaping symlinks or scanning sequrity* files."""
+    results: list[tuple[str, Path]] = []
+    if only_files is not None:
+        seen: set[str] = set()
+        for raw_rel in only_files:
+            rel_clean = raw_rel.strip()
+            while rel_clean.startswith("./"):
+                rel_clean = rel_clean[2:]
+            if not rel_clean or rel_clean in seen:
+                continue
+            seen.add(rel_clean)
+            fpath = root / rel_clean
+            fname = fpath.name
+            if fname in SKIP_FILES or fname.endswith("-sequrity-bundle.md"):
+                continue
+            if any(part in SKIP_DIRS for part in Path(rel_clean).parts[:-1]):
+                continue
+            try:
+                resolved = fpath.resolve()
+                resolved.relative_to(root)
+            except Exception:
+                continue
+            if fpath.is_file():
+                results.append((Path(rel_clean).as_posix(), fpath))
+        return sorted(results, key=lambda x: x[0])
 
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
@@ -206,41 +487,79 @@ def scan_repo(repo_path: Path, org_tier: str = "startup") -> dict[str, Any]:
                 continue
             if not fpath.is_file():
                 continue
+            rel_posix = (rel_dir / fname).as_posix() if str(rel_dir) != "." else fname
+            results.append((rel_posix, fpath))
+    return results
 
-            rel_str = str(rel_dir / fname) if str(rel_dir) != "." else fname
-            if fname in MANIFEST_PATTERNS or fname.endswith((".tf", ".graphql", ".graphqls", ".proto", ".csproj", ".sln")):
-                manifests.append(rel_str)
-            if rel_str.startswith(".github/workflows/") or fname in (".gitlab-ci.yml", "Jenkinsfile"):
-                workflows.append(rel_str)
 
-            try:
-                if fpath.stat().st_size > MAX_SCAN_BYTES:
-                    continue
-                raw = fpath.read_bytes()
-                if b"\x00" in raw[:4096]:  # skip binary files
-                    continue
-                content = raw.decode("utf-8", errors="ignore")
-            except OSError:
-                continue
+def _read_safe_text(fpath: Path) -> str | None:
+    try:
+        if fpath.stat().st_size > MAX_SCAN_BYTES:
+            return None
+        raw = fpath.read_bytes()
+        if b"\x00" in raw[:4096]:
+            return None
+        return raw.decode("utf-8", errors="ignore")
+    except OSError:
+        return None
 
-            files_scanned += 1
-            for name, regex, _, _ in SIGNAL_SPECS:
-                if regex.search(content):
-                    signal_hits[name] += 1
 
-    active_mods: set[str] = {"3.1", "3.2", "3.7"}  # baseline surface, secrets, supply chain
+def _parse_csv_arg(val: str | None) -> list[str]:
+    if not val:
+        return []
+    return [item.strip().lstrip("§") for item in val.split(",") if item.strip()]
+
+
+def scan_repo(
+    repo_path: Path,
+    org_tier: str = "startup",
+    *,
+    only_files: list[str] | None = None,
+    jurisdictions: list[str] | None = None,
+    extra_modules: list[str] | None = None,
+    extra_frameworks: list[str] | None = None,
+    include_tier_baseline: bool = True,
+) -> dict[str, Any]:
+    """Safely profile a repository (or changed-file subset) without following escaping symlinks."""
+    root = repo_path.resolve()
+    manifests: list[str] = []
+    workflows: list[str] = []
+    signal_hits: dict[str, int] = {name: 0 for name, _, _, _ in SIGNAL_SPECS}
+    files_scanned = 0
+
+    for rel_str, fpath in _iter_safe_repo_files(root, only_files=only_files):
+        fname = fpath.name
+        if fname in MANIFEST_PATTERNS or fname.endswith((".tf", ".graphql", ".graphqls", ".proto", ".csproj", ".sln")):
+            manifests.append(rel_str)
+        if rel_str.startswith(".github/workflows/") or fname in (".gitlab-ci.yml", "Jenkinsfile"):
+            workflows.append(rel_str)
+
+        content = _read_safe_text(fpath)
+        if content is None:
+            continue
+
+        files_scanned += 1
+        for name, regex, _, _ in SIGNAL_SPECS:
+            if regex.search(content):
+                signal_hits[name] += 1
+
+    active_mods: set[str] = {"3.2"} if only_files is not None else {"3.1", "3.2", "3.7"}
     if workflows:
         active_mods.add("3.6")
     if any(m.endswith(("Dockerfile", "docker-compose.yml", "docker-compose.yaml")) for m in manifests):
         active_mods.add("8.6")
     if any(m.endswith("AndroidManifest.xml") for m in manifests):
-        active_mods.add("7.9")
+        active_mods.update(["7.9", "7.15"])
     if any(m.endswith("Info.plist") for m in manifests):
-        active_mods.add("7.10")
+        active_mods.update(["7.10", "7.15"])
     if any(m.endswith(("foundry.toml", "hardhat.config.js", "hardhat.config.ts", "Anchor.toml")) for m in manifests):
         active_mods.update(["8.3", "8.9"])
+    if any(m.endswith(("wrangler.toml", "wrangler.jsonc", "firestore.rules", "storage.rules", "database.rules.json", "serverless.yml", "serverless.yaml")) for m in manifests):
+        active_mods.update(["7.14", "7.15"])
+    if any(m.endswith(".tf") for m in manifests):
+        active_mods.update(["8.4", "8.5", "8.9"])
 
-    compliance: set[str] = set(ORG_TIER_BASELINES.get(org_tier, ORG_TIER_BASELINES["startup"]))
+    compliance: set[str] = set(ORG_TIER_BASELINES.get(org_tier, ORG_TIER_BASELINES["startup"])) if include_tier_baseline else set()
     active_signals = {}
     for name, _, mods, grc in SIGNAL_SPECS:
         if signal_hits[name] > 0:
@@ -248,7 +567,15 @@ def scan_repo(repo_path: Path, org_tier: str = "startup") -> dict[str, Any]:
             active_mods.update(mods)
             compliance.update(grc)
 
-    # Sort security modules by Tier (1 -> 5) then numeric order
+    for j in jurisdictions or []:
+        j_norm = j.upper()
+        if j_norm in JURISDICTION_GRC_MAP:
+            compliance.update(JURISDICTION_GRC_MAP[j_norm])
+    for m in extra_modules or []:
+        active_mods.add(m)
+    for g in extra_frameworks or []:
+        compliance.add(g)
+
     def mod_sort_key(mid: str) -> tuple[int, int, int]:
         a, b = mid.split(".")
         return (MODULE_TIER.get(mid, 5), int(a), int(b))
@@ -261,6 +588,7 @@ def scan_repo(repo_path: Path, org_tier: str = "startup") -> dict[str, Any]:
         "date_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d"),
         "org_tier": org_tier,
         "files_scanned": files_scanned,
+        "changed_files": sorted(set(only_files)) if only_files is not None else [],
         "manifests": sorted(set(manifests)),
         "workflows": sorted(set(workflows)),
         "signals": active_signals,
@@ -269,6 +597,274 @@ def scan_repo(repo_path: Path, org_tier: str = "startup") -> dict[str, Any]:
         "all_modules": ordered_mods,
         "compliance_candidates": ordered_grc,
     }
+
+
+def _file_matches_globs(rel_posix: str, globs: list[str]) -> bool:
+    fname = Path(rel_posix).name
+    for g in globs:
+        if g == "*" or fnmatch.fnmatch(fname, g) or fnmatch.fnmatch(rel_posix, g):
+            return True
+    return False
+
+
+def _line_is_suppressed(line: str, rule_id: str) -> bool:
+    m = re.search(r"sequrity-ignore(?::\s*([A-Z0-9_,-]+))?", line)
+    if not m:
+        return False
+    if not m.group(1):
+        return True
+    ignored = {tok.strip() for tok in m.group(1).split(",") if tok.strip()}
+    return rule_id in ignored
+
+
+def _scan_workflow_file(rel_posix: str, lines: list[str]) -> list[dict[str, Any]]:
+    findings: list[dict[str, Any]] = []
+    full_text = "\n".join(lines)
+
+    # SEQ-CI-004: missing top-level permissions:
+    if not re.search(r"^permissions\s*:", full_text, re.M):
+        if not any(_line_is_suppressed(l, "SEQ-CI-004") for l in lines[:10]):
+            meta = WORKFLOW_RULE_META["SEQ-CI-004"]
+            findings.append({
+                "rule_id": "SEQ-CI-004", "file": rel_posix, "line": 1, "severity": meta["severity"],
+                "cwe": meta["cwe"], "module": meta["module"], "controls": meta["controls"],
+                "title": meta["title"], "snippet": lines[0].strip()[:120] if lines else "",
+                "remediation": meta["remediation"],
+            })
+
+    # SEQ-CI-001: pull_request_target + PR head checkout
+    has_prt = bool(re.search(r"\bpull_request_target\b", full_text))
+    if has_prt:
+        for i, line in enumerate(lines, 1):
+            if "github.event.pull_request.head" in line and not _line_is_suppressed(line, "SEQ-CI-001"):
+                meta = WORKFLOW_RULE_META["SEQ-CI-001"]
+                findings.append({
+                    "rule_id": "SEQ-CI-001", "file": rel_posix, "line": i, "severity": meta["severity"],
+                    "cwe": meta["cwe"], "module": meta["module"], "controls": meta["controls"],
+                    "title": meta["title"], "snippet": line.strip()[:120],
+                    "remediation": meta["remediation"],
+                })
+
+    # SEQ-CI-002 (unpinned uses) & SEQ-CI-003 (untrusted event interpolation in run:)
+    in_run = False
+    run_indent = 0
+    untrusted_expr = re.compile(
+        r"\$\{\{\s*github\.event\.(?:pull_request\.(?:title|body|head\.ref|head\.label)"
+        r"|issue\.(?:title|body)|comment\.body|review\.body|head_commit\.message)"
+    )
+    for i, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            continue
+        m_uses = re.match(r"^\s*-?\s*uses:\s*([^\s#]+)", line)
+        if m_uses:
+            ref = m_uses.group(1).strip("'\"")
+            if not ref.startswith("./") and not ref.startswith("docker://") and not re.search(r"@[0-9a-f]{40}$", ref):
+                if not _line_is_suppressed(line, "SEQ-CI-002"):
+                    meta = WORKFLOW_RULE_META["SEQ-CI-002"]
+                    findings.append({
+                        "rule_id": "SEQ-CI-002", "file": rel_posix, "line": i, "severity": meta["severity"],
+                        "cwe": meta["cwe"], "module": meta["module"], "controls": meta["controls"],
+                        "title": meta["title"], "snippet": f"uses: {ref}",
+                        "remediation": meta["remediation"],
+                    })
+
+        indent = len(line) - len(line.lstrip())
+        if re.match(r"^\s*-?\s*run:\s*", line):
+            in_run = True
+            run_indent = indent
+        elif in_run and stripped and indent <= run_indent and not stripped.startswith("-"):
+            in_run = False
+
+        if in_run and untrusted_expr.search(line) and not _line_is_suppressed(line, "SEQ-CI-003"):
+            meta = WORKFLOW_RULE_META["SEQ-CI-003"]
+            findings.append({
+                "rule_id": "SEQ-CI-003", "file": rel_posix, "line": i, "severity": meta["severity"],
+                "cwe": meta["cwe"], "module": meta["module"], "controls": meta["controls"],
+                "title": meta["title"], "snippet": stripped[:120],
+                "remediation": meta["remediation"],
+            })
+
+    return findings
+
+
+def run_static_scan(repo_path: Path, *, only_files: list[str] | None = None) -> dict[str, Any]:
+    """Run deterministic, ReDoS-safe, secret-redacting static security pre-scan."""
+    root = repo_path.resolve()
+    findings: list[dict[str, Any]] = []
+    files_scanned = 0
+
+    for rel_posix, fpath in _iter_safe_repo_files(root, only_files=only_files):
+        content = _read_safe_text(fpath)
+        if content is None:
+            continue
+        files_scanned += 1
+        lines = content.splitlines()
+
+        if rel_posix.startswith(".github/workflows/") and rel_posix.endswith((".yml", ".yaml")):
+            findings.extend(_scan_workflow_file(rel_posix, lines))
+
+        applicable = [r for r in SCAN_RULES if _file_matches_globs(rel_posix, r["globs"])]
+        for rule in applicable:
+            rx: re.Pattern[str] = rule["regex"]
+            for lineno, line in enumerate(lines, 1):
+                m = rx.search(line)
+                if not m:
+                    continue
+                if _line_is_suppressed(line, rule["id"]):
+                    continue
+                if rule["redact"]:
+                    snippet = f"matched={redact_secret(m.group(0))}"
+                else:
+                    snippet = line.strip()[:120]
+                findings.append({
+                    "rule_id": rule["id"],
+                    "file": rel_posix,
+                    "line": lineno,
+                    "severity": rule["severity"],
+                    "cwe": rule["cwe"],
+                    "module": rule["module"],
+                    "controls": rule["controls"],
+                    "title": rule["title"],
+                    "snippet": snippet,
+                    "remediation": rule["remediation"],
+                })
+
+    findings.sort(key=lambda f: (SEV_RANK.get(f["severity"], 9), f["file"], f["line"], f["rule_id"]))
+    by_sev = {s: sum(1 for f in findings if f["severity"] == s) for s in ("P0", "P1", "P2", "P3")}
+    return {
+        "target_name": root.name,
+        "date_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d"),
+        "files_scanned": files_scanned,
+        "total_findings": len(findings),
+        "by_severity": by_sev,
+        "findings": findings,
+    }
+
+
+def findings_to_sarif(scan_result: dict[str, Any]) -> dict[str, Any]:
+    """Emit spec-compliant SARIF 2.1.0 JSON compatible with GitHub Code Scanning."""
+    rules_map: dict[str, dict[str, Any]] = {}
+    for r in SCAN_RULES:
+        rules_map[r["id"]] = {
+            "id": r["id"],
+            "name": r["id"].replace("-", ""),
+            "shortDescription": {"text": r["title"]},
+            "fullDescription": {"text": f"{r['title']} — {r['remediation']}"},
+            "help": {"text": r["remediation"]},
+            "properties": {
+                "security-severity": "9.5" if r["severity"] == "P0" else ("7.5" if r["severity"] == "P1" else "5.0"),
+                "tags": ["security", r["cwe"], f"sequrity-section-{r['module']}"],
+            },
+        }
+    for rid, meta in WORKFLOW_RULE_META.items():
+        rules_map[rid] = {
+            "id": rid,
+            "name": rid.replace("-", ""),
+            "shortDescription": {"text": meta["title"]},
+            "fullDescription": {"text": f"{meta['title']} — {meta['remediation']}"},
+            "help": {"text": meta["remediation"]},
+            "properties": {
+                "security-severity": "9.5" if meta["severity"] == "P0" else ("7.5" if meta["severity"] == "P1" else "4.5"),
+                "tags": ["security", meta["cwe"], f"sequrity-section-{meta['module']}"],
+            },
+        }
+
+    results = []
+    for f in scan_result["findings"]:
+        level = "error" if f["severity"] in ("P0", "P1") else "warning"
+        results.append({
+            "ruleId": f["rule_id"],
+            "level": level,
+            "message": {
+                "text": f"[{f['severity']}] {f['title']} ({f['cwe']}, sequrity §{f['module']}): {f['snippet']}"
+            },
+            "locations": [
+                {
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": f["file"]},
+                        "region": {"startLine": f["line"]},
+                    }
+                }
+            ],
+            "properties": {
+                "severity": f["severity"],
+                "cwe": f["cwe"],
+                "sequrity_module": f["module"],
+                "controls": f["controls"],
+            },
+        })
+
+    return {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "sequrity_cli",
+                        "version": CLI_VERSION,
+                        "informationUri": "https://github.com/smolboon/sequrity",
+                        "rules": list(rules_map.values()),
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
+
+
+def format_scan_markdown(scan_result: dict[str, Any]) -> str:
+    if not scan_result["findings"]:
+        return "## Deterministic Pre-Scan Leads\n\n> Zero high-confidence P0–P2 static leads detected across scanned files. Proceed with manual/LLM authZ, tenant-isolation, and business-logic review."
+    rows = [
+        "## Deterministic Pre-Scan Leads (Verify via §2.3 7-Question Gate)",
+        "",
+        f"> **{scan_result['total_findings']}** deterministic static lead(s) across `{scan_result['files_scanned']}` files (`P0={scan_result['by_severity']['P0']}`, `P1={scan_result['by_severity']['P1']}`, `P2={scan_result['by_severity']['P2']}`). All secret values are pre-redacted.",
+        "",
+        "| Sev | Rule | Location | Module | CWE | Summary / Redacted Evidence |",
+        "|---|---|---|---|---|---|",
+    ]
+    for f in scan_result["findings"][:50]:
+        ev = f["snippet"].replace("|", "\\|").replace("`", "'")
+        rows.append(f"| **{f['severity']}** | `{f['rule_id']}` | `{f['file']}:{f['line']}` | `§{f['module']}` | `{f['cwe']}` | {f['title']} (`{ev}`) |")
+    return "\n".join(rows)
+
+
+def resolve_git_changed_files(repo: Path, base: str | None, head: str | None, staged: bool) -> list[str]:
+    if staged:
+        cmd = ["git", "-C", str(repo), "diff", "--cached", "--name-only", "--diff-filter=ACMR"]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        if r.returncode != 0:
+            print(f"ERROR: git diff --cached failed: {r.stderr.strip()}", file=sys.stderr)
+            raise SystemExit(2)
+        return [l.strip() for l in r.stdout.splitlines() if l.strip()]
+
+    candidates = [base] if base else ["main", "origin/main", "master", "HEAD~1"]
+    head_ref = head or "HEAD"
+    last_err = ""
+    for b in candidates:
+        if not b:
+            continue
+        r = subprocess.run(
+            ["git", "-C", str(repo), "diff", "--name-only", "--diff-filter=ACMR", f"{b}...{head_ref}"],
+            capture_output=True,
+            text=True,
+        )
+        if r.returncode == 0:
+            return [l.strip() for l in r.stdout.splitlines() if l.strip()]
+        # Fallback to two-dot diff (e.g., shallow clone or HEAD~1)
+        r2 = subprocess.run(
+            ["git", "-C", str(repo), "diff", "--name-only", "--diff-filter=ACMR", b, head_ref],
+            capture_output=True,
+            text=True,
+        )
+        if r2.returncode == 0:
+            return [l.strip() for l in r2.stdout.splitlines() if l.strip()]
+        last_err = r2.stderr.strip() or r.stderr.strip()
+
+    print(f"ERROR: unable to resolve git diff ({last_err}). Pass --files or --base <ref>.", file=sys.stderr)
+    raise SystemExit(2)
 
 
 def format_profile_yaml(profile: dict[str, Any], full_bytes: int, bundle_bytes: int) -> str:
@@ -280,13 +876,17 @@ def format_profile_yaml(profile: dict[str, Any], full_bytes: int, bundle_bytes: 
         f"  date_utc: \"{profile['date_utc']}\"",
         f"  org_tier: \"{profile['org_tier']}\"",
         f"  files_scanned: {profile['files_scanned']}",
+    ]
+    if profile.get("changed_files"):
+        lines.append(f"  changed_files: {json.dumps(profile['changed_files'])}")
+    lines.extend([
         f"  detected_signals: {json.dumps(profile['signals'])}",
         f"  pass1_modules: {json.dumps(profile['pass1_modules'])}   # Tier 1->5 (cap <= 8)",
         f"  deferred_modules: {json.dumps(profile['deferred_modules'])}",
         f"  compliance_candidates: {json.dumps(profile['compliance_candidates'])}",
         f"  context_savings: \"{bundle_bytes/1024:.1f} KB (~{bundle_bytes//4:,} tok) vs {full_bytes/1024:.1f} KB full (-{pct:.1f}%)\"",
         "```",
-    ]
+    ])
     return "\n".join(lines)
 
 
@@ -298,12 +898,13 @@ def build_bundle(
     include_all_passes: bool = True,
     lite_core: bool = True,
     prompt_letter: str = "A",
+    pr_mode: bool = False,
+    scan_result: dict[str, Any] | None = None,
 ) -> str:
-    """Assemble a custom repo-tailored playbook containing ONLY matched modules + verification gates."""
+    """Assemble a custom repo- or PR-tailored playbook containing ONLY matched modules + verification gates."""
     selected_sec = profile["all_modules"] if include_all_passes else profile["pass1_modules"]
     selected_grc = profile["compliance_candidates"]
 
-    # Always prepend shared GRC track preambles when any framework from that track is selected
     grc_with_preambles: list[str] = []
     for prefix in ("9A", "9B", "9C"):
         track_items = [g for g in selected_grc if g.startswith(f"{prefix}.")]
@@ -312,20 +913,24 @@ def build_bundle(
                 grc_with_preambles.append(f"{prefix}.0")
             grc_with_preambles.extend(track_items)
 
+    title_kind = "PR Diff Security Gate Bundle" if pr_mode else "Audit Bundle"
     chunks: list[str] = []
     chunks.append(
-        f"# Custom `sequrity` Audit Bundle — `{profile['target_name']}`\n\n"
+        f"# Custom `sequrity` {title_kind} — `{profile['target_name']}`\n\n"
         f"> Auto-generated on `{profile['date_utc']}` (`org_tier={profile['org_tier']}`) · "
         f"**{len(selected_sec)}** security modules + **{len(selected_grc)}** compliance frameworks · "
         f"100% LLM-agnostic."
     )
+
+    if scan_result is not None:
+        chunks.append(format_scan_markdown(scan_result))
 
     prompt_block = extract_prompt(parts, prompt_letter)
     if prompt_block:
         chunks.append(f"## Active Prompt\n\n{prompt_block}")
 
     if lite_core:
-        core_ids = ["2.1", "2.3", "2.4", "2.5"]
+        core_ids = ["2.3", "2.4", "2.5"] if pr_mode else ["2.1", "2.3", "2.4", "2.5"]
         chunks.append("## Core Workflow & Verification Gates (Micro-Core)\n\n" + "\n\n---\n\n".join(modules[i] for i in core_ids if i in modules))
     else:
         chunks.append(parts.get("0", ""))
@@ -362,7 +967,13 @@ def cmd_profile(args: argparse.Namespace) -> int:
     playbook = _require_playbook(args.playbook)
     repo = _require_repo(args.repo)
     parts, modules = parse_playbook_sections(playbook)
-    profile = scan_repo(repo, org_tier=args.org_tier)
+    profile = scan_repo(
+        repo,
+        org_tier=args.org_tier,
+        jurisdictions=_parse_csv_arg(args.jurisdictions),
+        extra_modules=_parse_csv_arg(args.include_modules),
+        extra_frameworks=_parse_csv_arg(args.frameworks),
+    )
     bundle_preview = build_bundle(profile, parts, modules, include_all_passes=True, lite_core=True)
     full_bytes = playbook.stat().st_size
     bundle_bytes = len(bundle_preview.encode("utf-8"))
@@ -380,7 +991,17 @@ def cmd_bundle(args: argparse.Namespace) -> int:
     playbook = _require_playbook(args.playbook)
     repo = _require_repo(args.repo)
     parts, modules = parse_playbook_sections(playbook)
-    profile = scan_repo(repo, org_tier=args.org_tier)
+    scan_res = run_static_scan(repo) if args.include_scan else None
+    extra_mods = _parse_csv_arg(args.include_modules)
+    if scan_res:
+        extra_mods.extend(f["module"] for f in scan_res["findings"])
+    profile = scan_repo(
+        repo,
+        org_tier=args.org_tier,
+        jurisdictions=_parse_csv_arg(args.jurisdictions),
+        extra_modules=extra_mods,
+        extra_frameworks=_parse_csv_arg(args.frameworks),
+    )
     bundle = build_bundle(
         profile,
         parts,
@@ -388,15 +1009,55 @@ def cmd_bundle(args: argparse.Namespace) -> int:
         include_all_passes=(args.pass_mode == "all"),
         lite_core=args.lite,
         prompt_letter=args.prompt,
+        scan_result=scan_res,
     )
-    full_bytes = playbook.stat().st_size
+    return _emit_bundle(bundle, profile, playbook.stat().st_size, args.out)
+
+
+def cmd_pr_bundle(args: argparse.Namespace) -> int:
+    playbook = _require_playbook(args.playbook)
+    repo = _require_repo(args.repo)
+    parts, modules = parse_playbook_sections(playbook)
+
+    if args.files:
+        changed_files = args.files
+    else:
+        changed_files = resolve_git_changed_files(repo, args.base, args.head, args.staged)
+
+    scan_res = run_static_scan(repo, only_files=changed_files) if args.include_scan else None
+    extra_mods = _parse_csv_arg(args.include_modules)
+    if scan_res:
+        extra_mods.extend(f["module"] for f in scan_res["findings"])
+
+    profile = scan_repo(
+        repo,
+        org_tier=args.org_tier,
+        only_files=changed_files,
+        jurisdictions=_parse_csv_arg(args.jurisdictions),
+        extra_modules=extra_mods,
+        extra_frameworks=_parse_csv_arg(args.frameworks),
+        include_tier_baseline=False,
+    )
+    bundle = build_bundle(
+        profile,
+        parts,
+        modules,
+        include_all_passes=True,
+        lite_core=True,
+        prompt_letter="B",
+        pr_mode=True,
+        scan_result=scan_res,
+    )
+    return _emit_bundle(bundle, profile, playbook.stat().st_size, args.out)
+
+
+def _emit_bundle(bundle: str, profile: dict[str, Any], full_bytes: int, out_arg: str | None) -> int:
     b_bytes = len(bundle.encode("utf-8"))
     pct = (1.0 - b_bytes / full_bytes) * 100.0
     header_card = format_profile_yaml(profile, full_bytes, b_bytes)
     final_bundle = bundle.replace("\n\n---\n\n", f"\n\n{header_card}\n\n---\n\n", 1)
-
-    if args.out:
-        out_path = Path(args.out)
+    if out_arg:
+        out_path = Path(out_arg)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(final_bundle, encoding="utf-8")
         print(
@@ -410,6 +1071,46 @@ def cmd_bundle(args: argparse.Namespace) -> int:
             f"[sequrity_cli] {b_bytes/1024:.1f} KB (~{b_bytes//4:,} tok) vs {full_bytes/1024:.1f} KB (-{pct:.1f}%)",
             file=sys.stderr,
         )
+    return 0
+
+
+def cmd_scan(args: argparse.Namespace) -> int:
+    repo = _require_repo(args.repo)
+    only_files: list[str] | None = None
+    if args.files:
+        only_files = args.files
+    elif args.changed_only or args.staged:
+        only_files = resolve_git_changed_files(repo, args.base, args.head, args.staged)
+
+    result = run_static_scan(repo, only_files=only_files)
+    if args.format == "sarif":
+        payload = json.dumps(findings_to_sarif(result), indent=2) + "\n"
+    elif args.format == "json":
+        payload = json.dumps(result, indent=2) + "\n"
+    else:
+        lines = [
+            f"sequrity scan: {result['target_name']} | files={result['files_scanned']} | "
+            f"findings={result['total_findings']} (P0={result['by_severity']['P0']}, "
+            f"P1={result['by_severity']['P1']}, P2={result['by_severity']['P2']})"
+        ]
+        for f in result["findings"]:
+            lines.append(
+                f"  [{f['severity']}] {f['file']}:{f['line']}  {f['rule_id']} (§{f['module']} / {f['cwe']}) "
+                f"{f['title']} :: {f['snippet']}"
+            )
+        payload = "\n".join(lines) + "\n"
+
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(payload, encoding="utf-8")
+    else:
+        sys.stdout.write(payload)
+
+    if args.fail_on:
+        thresh = SEV_RANK[args.fail_on]
+        if any(SEV_RANK.get(f["severity"], 9) <= thresh for f in result["findings"]):
+            return 1
     return 0
 
 
@@ -489,30 +1190,60 @@ def cmd_diff(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_routing_flags(sp: argparse.ArgumentParser) -> None:
+    sp.add_argument("--org-tier", choices=["startup", "enterprise", "regulated"], default="startup")
+    sp.add_argument("--jurisdictions", help="Comma-separated geo codes (EU,UK,US-CA,US-FED,US-DOD,IN,BR,VN,SA,AE,AU,NZ)")
+    sp.add_argument("--include-modules", help="Comma-separated extra §X.Y security module IDs (e.g., 7.14,8.3)")
+    sp.add_argument("--frameworks", help="Comma-separated extra 9X.Y GRC framework IDs (e.g., 9B.1,9C.4)")
+    sp.add_argument("--playbook", default=argparse.SUPPRESS, help="Path to sequrity.md")
+
+
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="sequrity_cli.py", description="Zero-dependency profiler, slicer & bundle builder for sequrity.md")
+    p = argparse.ArgumentParser(prog="sequrity_cli.py", description="Zero-dependency profiler, slicer, SARIF pre-scanner & bundle builder for sequrity.md")
     p.add_argument("--playbook", default=str(DEFAULT_PLAYBOOK), help="Path to sequrity.md")
     sub = p.add_subparsers(dest="command", required=True)
 
     sp_prof = sub.add_parser("profile", help="Profile a repository and output its Repo Profile Card")
     sp_prof.add_argument("repo", nargs="?", default=".")
-    sp_prof.add_argument("--org-tier", choices=["startup", "enterprise", "regulated"], default="startup")
     sp_prof.add_argument("--json", action="store_true")
-    sp_prof.add_argument("--playbook", default=argparse.SUPPRESS, help="Path to sequrity.md")
+    _add_routing_flags(sp_prof)
     sp_prof.set_defaults(func=cmd_profile)
 
     sp_bun = sub.add_parser("bundle", help="Generate a repo-tailored custom .md playbook with ONLY matched modules")
     sp_bun.add_argument("repo", nargs="?", default=".")
-    sp_bun.add_argument("--org-tier", choices=["startup", "enterprise", "regulated"], default="startup")
     sp_bun.add_argument("--pass-mode", choices=["1", "all"], default="all", help="Include Pass-1 (<=8 modules) or all matched")
     sp_bun.add_argument("--lite", action="store_true", default=True, help="Use compact §2.1/2.3-2.5 Micro-Core (default)")
     sp_bun.add_argument("--full-core", dest="lite", action="store_false", help="Include full Parts 0 & 2 instead of Micro-Core")
     sp_bun.add_argument("--prompt", choices=["A", "B", "C", "D", "E", "F"], default="A")
+    sp_bun.add_argument("--include-scan", action="store_true", help="Embed redacted deterministic pre-scan leads in the bundle")
     sp_bun.add_argument("--out", "-o", help="Output file path (defaults to stdout)")
-    sp_bun.add_argument("--playbook", default=argparse.SUPPRESS, help="Path to sequrity.md")
+    _add_routing_flags(sp_bun)
     sp_bun.set_defaults(func=cmd_bundle)
 
-    sp_sl = sub.add_parser("slice", help="Slice exact Part(s) (e.g., 7, 9A) or module(s) (e.g., 2.7, 7.12, 9B.1)")
+    sp_pr = sub.add_parser("pr-bundle", help="Generate a surgical git-diff-scoped PR Gate bundle (~90-97% context reduction)")
+    sp_pr.add_argument("repo", nargs="?", default=".")
+    sp_pr.add_argument("--base", help="Git base ref for diff (defaults to main / origin/main / HEAD~1)")
+    sp_pr.add_argument("--head", default="HEAD", help="Git head ref for diff (default: HEAD)")
+    sp_pr.add_argument("--staged", action="store_true", help="Use staged git changes (`git diff --cached`)")
+    sp_pr.add_argument("--files", nargs="+", help="Explicit relative file paths (bypass git diff)")
+    sp_pr.add_argument("--include-scan", action="store_true", help="Embed redacted pre-scan leads for changed files")
+    sp_pr.add_argument("--out", "-o", help="Output file path (defaults to stdout)")
+    _add_routing_flags(sp_pr)
+    sp_pr.set_defaults(func=cmd_pr_bundle)
+
+    sp_sc = sub.add_parser("scan", help="Run fast deterministic local security pre-scan (text/JSON/SARIF 2.1.0)")
+    sp_sc.add_argument("repo", nargs="?", default=".")
+    sp_sc.add_argument("--format", choices=["text", "json", "sarif"], default="text")
+    sp_sc.add_argument("--fail-on", choices=["P0", "P1", "P2", "P3"], help="Exit rc=1 if any finding is at or above severity")
+    sp_sc.add_argument("--changed-only", action="store_true", help="Scan only git-changed files vs --base")
+    sp_sc.add_argument("--staged", action="store_true", help="Scan only staged git files")
+    sp_sc.add_argument("--base", help="Git base ref when --changed-only is set")
+    sp_sc.add_argument("--head", default="HEAD", help="Git head ref when --changed-only is set")
+    sp_sc.add_argument("--files", nargs="+", help="Scan only explicit relative file paths")
+    sp_sc.add_argument("--out", "-o", help="Write report to file instead of stdout")
+    sp_sc.set_defaults(func=cmd_scan)
+
+    sp_sl = sub.add_parser("slice", help="Slice exact Part(s) (e.g., 6, 7, 9A) or module(s) (e.g., 2.7, 7.14, 9B.1)")
     sp_sl.add_argument("ids", nargs="+")
     sp_sl.add_argument("--playbook", default=argparse.SUPPRESS, help="Path to sequrity.md")
     sp_sl.set_defaults(func=cmd_slice)

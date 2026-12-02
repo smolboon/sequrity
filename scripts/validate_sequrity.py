@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
-"""Self-contained CI quality gate for sequrity.md, sequrity-lite.md, and workflows.
+"""Self-contained CI quality gate for sequrity.md, sequrity-lite.md, sequrity_cli.py, and workflows.
 
 Verifies:
-1. Balanced code fences and Markdown table column consistency in sequrity.md
-2. 100% valid internal GFM #anchor links (0 broken)
-3. Exact convergence of H2 & H3 L###-L### slicing coordinates
-4. Syntax validation of all bash, python, yaml, json, and xml fenced blocks
-5. Live piped-stdin execution of all standalone `rg` commands (0 rc=2, 0 sequrity.md self-hits)
-6. Exhaustive verification of the `sequrity_slice` 1-liner extracted from sequrity.md across ALL Parts & H3 modules
-7. §3.2 Secret Regex Suite: compilation, synthetic positive/negative matches, and 20 KB ReDoS latency check (<50ms)
-8. sequrity-lite.md validation (balanced fences, tables, <15K token budget, 0 vendor lock-in pre-Attribution)
-9. Strict self-audit of .github/workflows/*.yml (valid YAML, permissions: {}, 40-char SHA pins, persist-credentials: false)
+ 1. Balanced code fences and Markdown table column consistency in sequrity.md
+ 2. 100% valid internal GFM #anchor links (0 broken)
+ 3. Exact convergence of H2 & H3 L###-L### slicing coordinates
+ 4. Syntax validation of all bash, python, yaml, json, and xml fenced blocks
+ 5. Live piped-stdin execution of all standalone `rg` commands (0 rc=2, 0 sequrity.md self-hits)
+ 6. Exhaustive verification of the `sequrity_slice` 1-liner extracted from sequrity.md across ALL Parts & H3 modules
+ 7. §3.2 Secret Regex Suite: compilation, synthetic positive/negative matches, and 20 KB ReDoS latency check (<50ms)
+ 8. sequrity-lite.md validation (balanced fences, tables, <15K token budget, 0 vendor lock-in pre-Attribution)
+ 9. Strict self-audit of .github/workflows/*.yml (valid YAML, permissions: {}, 40-char SHA pins, persist-credentials: false)
 10. Playbook hygiene: zero unpinned `actions/*@vN` tags and zero LLM/vendor lock-in in the operational body
+11. Prose `§X.Y` cross-reference integrity across sequrity.md and sequrity-lite.md (0 dangling section IDs)
+12. CLI 100% security + 36/36 GRC routing coverage, SCAN_RULES ReDoS check, and 0-finding repo self-scan dogfooding
 """
 from __future__ import annotations
 
@@ -93,15 +95,12 @@ def verify_secret_regex_suite(mod_32: str, errors: list[str]) -> tuple[int, floa
     """Dynamically extract §3.2 regexes, verify compilation, synthetic matches, and ReDoS latency."""
     patterns: list[str] = []
 
-    # 1. Extract the combined `rg` alternation regex from §3.2
     m_rg = re.search(r"rg\s+[^\n]*?'([^']+)'\s+\.", mod_32)
     if not m_rg:
         errors.append("§3.2: failed to extract combined `rg` secret regex")
         return 0, 0.0
-    combined_rg_pat = m_rg.group(1)
-    patterns.append(combined_rg_pat)
+    patterns.append(m_rg.group(1))
 
-    # 2. Extract individual table patterns (column 3 of the High-Signal catalog table)
     for line in mod_32.splitlines():
         s = line.strip()
         if s.startswith("| **") and s.endswith("|"):
@@ -120,7 +119,6 @@ def verify_secret_regex_suite(mod_32: str, errors: list[str]) -> tuple[int, floa
     if not compiled:
         return 0, 0.0
 
-    # Construct synthetic test fixtures dynamically so push-protection never sees literal secrets
     rg_compiled = compiled[0][1]
     positives = {
         "aws_akia": "AKIA" + "0123456789ABCDEF",
@@ -140,7 +138,6 @@ def verify_secret_regex_suite(mod_32: str, errors: list[str]) -> tuple[int, floa
     for name, token in positives.items():
         if not rg_compiled.search(token):
             errors.append(f"§3.2 combined rg regex missed synthetic positive '{name}'")
-        # Also verify at least one individual table regex matches it (incl. trailing '-' base64url)
         if not any(rx.search(token) for _, rx in compiled[1:]):
             errors.append(f"§3.2 table regex catalog missed synthetic positive '{name}'")
 
@@ -155,7 +152,6 @@ def verify_secret_regex_suite(mod_32: str, errors: list[str]) -> tuple[int, floa
         if rg_compiled.search(sample):
             errors.append(f"§3.2 combined rg regex false-matched benign sample '{name}'")
 
-    # 20 KB adversarial minified-JS ReDoS timing benchmark (must complete < 50ms per regex)
     adversarial = ("var a='" + "A" * 90 + "-'; " + "https://x:y" + "z" * 40 + "/") * 130
     max_ms = 0.0
     for pat, rx in compiled:
@@ -216,6 +212,69 @@ def verify_workflows(errors: list[str]) -> int:
             if not re.search(r"@[0-9a-f]{40}$", ref):
                 errors.append(f"{wf.name}: unpinned action reference (must be 40-char SHA): {ref}")
     return len(wf_files)
+
+
+def verify_prose_section_refs(valid_modules: set[str], errors: list[str]) -> int:
+    sec_pat = re.compile(r"§((?:[1-8]|10)\.\d+|9[ABC]\.\d+)")
+    checked = 0
+    for doc_path in (DOC, LITE_DOC):
+        if not doc_path.is_file():
+            continue
+        in_code = False
+        for i, line in enumerate(doc_path.read_text(encoding="utf-8").splitlines(), 1):
+            if line.strip().startswith("```"):
+                in_code = not in_code
+                continue
+            if in_code:
+                continue
+            for m in sec_pat.finditer(line):
+                checked += 1
+                ref = m.group(1)
+                if ref not in valid_modules:
+                    errors.append(f"{doc_path.name} L{i}: dangling §{ref} reference (not in playbook headings)")
+    return checked
+
+
+def verify_cli_routing_and_self_scan(modules: dict[str, str], errors: list[str]) -> tuple[int, float]:
+    cli_mods = {"3.1", "3.2", "3.7", "3.6", "8.6", "7.9", "7.10", "8.3", "8.9", "7.14", "7.15"}
+    cli_grc: set[str] = set()
+    for tl in cli.ORG_TIER_BASELINES.values():
+        cli_grc.update(tl)
+    for jl in cli.JURISDICTION_GRC_MAP.values():
+        cli_grc.update(jl)
+    for _, _, ms, gs in cli.SIGNAL_SPECS:
+        cli_mods.update(ms)
+        cli_grc.update(gs)
+
+    all_sec = {m for m in modules if not m.startswith(("1.", "2.", "9", "10."))}
+    all_grc = {m for m in modules if m.startswith("9") and not m.endswith(".0")}
+    miss_sec = sorted(all_sec - cli_mods)
+    miss_grc = sorted(all_grc - cli_grc)
+    invalid_ids = sorted((cli_mods | cli_grc) - set(modules.keys()))
+    if miss_sec:
+        errors.append(f"sequrity_cli.py unreachable security module(s): {miss_sec}")
+    if miss_grc:
+        errors.append(f"sequrity_cli.py unreachable GRC framework(s): {miss_grc}")
+    if invalid_ids:
+        errors.append(f"sequrity_cli.py routes nonexistent section ID(s): {invalid_ids}")
+
+    # Verify SCAN_RULES ReDoS safety (<50ms on 20 KB minified input)
+    adv = ("var a='" + "A" * 90 + "'; subprocess.run(x" + " " * 60 + "); yaml.load(f" + " " * 60 + "); torch.load(m" + " " * 60 + "); ") * 80
+    max_scan_ms = 0.0
+    for rule in cli.SCAN_RULES:
+        t0 = time.perf_counter()
+        rule["regex"].search(adv)
+        ms = (time.perf_counter() - t0) * 1000.0
+        max_scan_ms = max(max_scan_ms, ms)
+        if ms > 50.0:
+            errors.append(f"sequrity_cli.py SCAN_RULE {rule['id']} ReDoS breach ({ms:.1f}ms > 50ms)")
+
+    # Dogfood static pre-scan against this repo itself (must produce 0 findings)
+    self_scan = cli.run_static_scan(ROOT)
+    if self_scan["total_findings"] > 0:
+        errors.append(f"sequrity_cli.py self-scan reported {self_scan['total_findings']} finding(s) on repo")
+
+    return len(cli.SCAN_RULES) + len(cli.WORKFLOW_RULE_META), max_scan_ms
 
 
 def main() -> int:
@@ -393,11 +452,17 @@ def main() -> int:
         if VENDOR_PAT.search(line):
             errors.append(f"L{i}: vendor/LLM lock-in term found outside Part 10.3: {line.strip()[:100]}")
 
+    # 11. Prose §X.Y cross-reference integrity
+    sec_refs_checked = verify_prose_section_refs(set(modules.keys()), errors)
+
+    # 12. CLI 100% routing coverage, SCAN_RULES ReDoS check & repo self-scan dogfooding
+    scan_rules_count, max_scan_ms = verify_cli_routing_and_self_scan(modules, errors)
+
     print(
         f"sequrity QA: {len(lines):,}L | {len(blocks)} blocks | {anchor_count} anchors | "
-        f"{coord_count} coords | syntax={counts} | rg_live={rg_checked} | "
+        f"{coord_count} coords | {sec_refs_checked} §refs | syntax={counts} | rg_live={rg_checked} | "
         f"slices={slices_verified}/{len(parts) + len(modules)} | "
-        f"regex={regex_count} (max_redos={max_redos_ms:.2f}ms) | "
+        f"regex={regex_count} ({max_redos_ms:.2f}ms) | scan_rules={scan_rules_count} ({max_scan_ms:.2f}ms) | "
         f"lite={lite_lines}L (~{lite_toks:,} tok) | workflows={wf_count} | errors={len(errors)}"
     )
     if errors:
