@@ -97,7 +97,7 @@ Verified automatically on every push and PR:
 - **Exhaustive Shell Slicer Proof:** `sequrity_slice` extracted directly from `sequrity.md` and verified line-for-line across all **129/129** sections (`13` Parts + `116` modules, `0` truncated/unbalanced fences)
 - **Live `§3.2` Secret Regex & `scan` ReDoS Benchmarks:** all **32** `§3.2` patterns + all **17** CLI static pre-scanner rules compiled, tested against synthetic positives/negatives (incl. safe `yaml.SafeLoader`/`torch weights_only=True` zero-FP proofs), and verified `<50ms` (actual `<1ms`) on 20 KB minified-JS input
 - **Code, Config & Live `rg` Execution:** 100% syntax pass across all `bash`/`python`/`yaml`/`json`/`xml` blocks + live piped-stdin `rg` commands (`0` `rc=2`, `0` self-hits)
-- **100% CLI Routing, SARIF 2.1.0 & Workflow Self-Audit:** 100% reachability of all security modules & all 36 GRC frameworks, **24** stdlib unit tests (5 repo archetypes, real `git diff` `pr-bundle`, secret redaction, SARIF 2.1.0, inline suppression, symlink/self-contamination guards), `sequrity-lite.md` gate, and dogfooded 0-finding repo scan
+- **100% CLI Routing, SARIF 2.1.0 & Workflow Self-Audit:** 100% reachability of all security modules & all 36 GRC frameworks, **25** stdlib unit tests (5 repo archetypes, real `git diff` `pr-bundle`, secret redaction, SARIF 2.1.0, inline suppression, symlink/self-contamination & `--help` rendering guards), `sequrity-lite.md` gate, and dogfooded 0-finding repo scan
 
 ---
 

@@ -316,6 +316,15 @@ class TestCLICommands(unittest.TestCase):
                 rc = int(exc.code) if isinstance(exc.code, int) else 1
         return rc, out.getvalue(), err.getvalue()
 
+    def test_help_renders_cleanly_on_root_and_all_subcommands(self) -> None:
+        parser = cli.build_parser()
+        root_help = parser.format_help()
+        self.assertIn("pr-bundle", root_help)
+        for subcmd in ("profile", "bundle", "pr-bundle", "scan", "slice", "list", "diff"):
+            rc, out, _ = self._run_cli([subcmd, "--help"])
+            self.assertEqual(rc, 0, f"--help failed for {subcmd}")
+            self.assertIn(subcmd, out)
+
     def test_slice_supports_modules_parts_and_trailing_playbook_flag(self) -> None:
         rc, out, _ = self._run_cli(["slice", "2.7", "5.10", "6", "7.14", "9B.1", "--playbook", str(PLAYBOOK)])
         self.assertEqual(rc, 0)

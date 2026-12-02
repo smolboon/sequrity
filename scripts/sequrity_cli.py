@@ -23,7 +23,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-CLI_VERSION = "1.2.0"
+CLI_VERSION = "1.2.1"
 DEFAULT_PLAYBOOK = Path(__file__).resolve().parent.parent / "sequrity.md"
 
 SKIP_DIRS = {
@@ -1220,7 +1220,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_routing_flags(sp_bun)
     sp_bun.set_defaults(func=cmd_bundle)
 
-    sp_pr = sub.add_parser("pr-bundle", help="Generate a surgical git-diff-scoped PR Gate bundle (~90-97% context reduction)")
+    sp_pr = sub.add_parser("pr-bundle", help="Generate a surgical git-diff-scoped PR Gate bundle (~90-97%% context reduction)")
     sp_pr.add_argument("repo", nargs="?", default=".")
     sp_pr.add_argument("--base", help="Git base ref for diff (defaults to main / origin/main / HEAD~1)")
     sp_pr.add_argument("--head", default="HEAD", help="Git head ref for diff (default: HEAD)")
