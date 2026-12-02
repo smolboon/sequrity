@@ -1,0 +1,186 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "sequrity — Adaptive Repo Security & Compliance Architecture",
+    "locale": "en",
+    "output": "sequrity-architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/smolboon/sequrity.git",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "b1f44b13c44804ecc206cd8053baa8046036d463"
+    }
+  },
+  "components": [
+    {
+      "id": "target_repo",
+      "type": "external",
+      "label": "Target Repository",
+      "sublabel": "Code, PR diff, IaC & CI",
+      "tag": "Any stack",
+      "pos": [40, 240],
+      "size": [176, 72]
+    },
+    {
+      "id": "ci_qa_gate",
+      "type": "security",
+      "label": "Self-Verification CI",
+      "sublabel": "12-check QA + 25 tests",
+      "tag": "SHA-pinned CI",
+      "pos": [360, 48],
+      "size": [224, 72],
+      "explanation": "GitHub Actions workflow (permissions: {}, 40-char SHA checkout) validates 308 anchors, 429 §X.Y refs, 129/129 slices, 32+17 ReDoS-safe regexes, 25 CLI unit tests, and 0-finding self-scan.",
+      "sources": [
+        { "path": "scripts/validate_sequrity.py", "line": 1, "end_line": 477, "label": "12-check validator" },
+        { "path": "tests/test_sequrity_cli.py", "line": 1, "end_line": 453, "label": "25 stdlib tests" },
+        { "path": ".github/workflows/validate-playbook.yml", "line": 1, "end_line": 33, "label": "CI workflow" }
+      ]
+    },
+    {
+      "id": "playbook_kb",
+      "type": "database",
+      "label": "Master Playbook KB",
+      "sublabel": "sequrity.md · 116 modules",
+      "tag": "85+ sec · 36 GRC",
+      "pos": [744, 48],
+      "size": [210, 72],
+      "explanation": "Single-file LLM-agnostic handbook containing Parts 0-2 execution gates & STRIDE-Light, Parts 3-8 security modules, Parts 9A-9C 36 GRC frameworks, and Part 10 Fix-Once-Satisfy-Many cross-walk.",
+      "sources": [
+        { "path": "sequrity.md", "line": 191, "end_line": 887, "label": "Parts 0-2 protocol" },
+        { "path": "sequrity.md", "line": 888, "end_line": 4878, "label": "Parts 3-8 security" },
+        { "path": "sequrity.md", "line": 4879, "end_line": 6092, "label": "Parts 9-10 GRC" }
+      ]
+    },
+    {
+      "id": "lite_playbook",
+      "type": "database",
+      "label": "Quick-Audit Edition",
+      "sublabel": "sequrity-lite.md · ~5.2K tok",
+      "tag": "8K-64K LLMs",
+      "pos": [1094, 48],
+      "size": [216, 72],
+      "explanation": "Standalone compact edition condensing the 15 invariants, STRIDE-Light, 7-Question Gate, 11 FP traps, 85+ security modules, and 36 GRC frameworks for small/local LLMs and fast PR checks.",
+      "sources": [
+        { "path": "sequrity-lite.md", "line": 1, "end_line": 134, "label": "sequrity-lite.md" }
+      ]
+    },
+    {
+      "id": "cli_router",
+      "type": "backend",
+      "label": "Phase-0 Profiler & Router",
+      "sublabel": "profile / diff · 36 GRC",
+      "tag": "100% routing",
+      "pos": [360, 240],
+      "size": [224, 72],
+      "explanation": "Fingerprints manifests, workflows, code signals, and explicit --jurisdictions flags to route only matched security (§X.Y) and compliance (9X.Y) modules, while diff tracks .security-snapshots/manifest.json drift.",
+      "sources": [
+        { "path": "scripts/sequrity_cli.py", "line": 107, "end_line": 160, "label": "Signal & geo maps" },
+        { "path": "scripts/sequrity_cli.py", "line": 513, "end_line": 599, "label": "scan_repo profiler" },
+        { "path": "scripts/sequrity_cli.py", "line": 1158, "end_line": 1190, "label": "Surface diff" }
+      ]
+    },
+    {
+      "id": "static_scanner",
+      "type": "security",
+      "label": "Static Pre-Scanner",
+      "sublabel": "scan · 17 ReDoS-safe rules",
+      "tag": "Redacted SARIF",
+      "pos": [360, 410],
+      "size": [224, 72],
+      "explanation": "Runs zero-dependency deterministic static rules across secrets, CI workflows, BaaS/Serverless, K8s, Terraform, and code sinks; redacts matched secrets and emits text, JSON, or SARIF 2.1.0 with --fail-on gating.",
+      "sources": [
+        { "path": "scripts/sequrity_cli.py", "line": 179, "end_line": 392, "label": "17 scan rules" },
+        { "path": "scripts/sequrity_cli.py", "line": 691, "end_line": 742, "label": "run_static_scan" },
+        { "path": "scripts/sequrity_cli.py", "line": 745, "end_line": 814, "label": "SARIF 2.1.0 export" }
+      ]
+    },
+    {
+      "id": "bundle_engine",
+      "type": "backend",
+      "label": "Bundle & Slice Engine",
+      "sublabel": "bundle / pr-bundle / slice",
+      "tag": "-60 to -97% ctx",
+      "pos": [744, 240],
+      "size": [210, 72],
+      "explanation": "Fence-aware parser extracts exact Parts and modules from sequrity.md, prepends Micro-Core (§2.1/2.3-2.5) and 9X.0 GRC baselines, and emits compact repo- or git-diff-tailored bundles.",
+      "sources": [
+        { "path": "scripts/sequrity_cli.py", "line": 401, "end_line": 438, "label": "Fence-aware parser" },
+        { "path": "scripts/sequrity_cli.py", "line": 893, "end_line": 947, "label": "build_bundle" },
+        { "path": "scripts/sequrity_cli.py", "line": 1017, "end_line": 1051, "label": "Git-diff pr-bundle" }
+      ]
+    },
+    {
+      "id": "llm_or_engineer",
+      "type": "frontend",
+      "label": "Any LLM or Engineer",
+      "sublabel": "8K-1M+ ctx · 0 lock-in",
+      "tag": "7Q Gate + 5 Waves",
+      "pos": [1094, 240],
+      "size": [216, 72]
+    },
+    {
+      "id": "deliverables",
+      "type": "cloud",
+      "label": "Verified Security Outputs",
+      "sublabel": "SARIF · PR Gate · Fixes",
+      "tag": "Audit-ready",
+      "pos": [1094, 410],
+      "size": [216, 72]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Zero-Dependency CLI Engine (Python 3.10+ stdlib)",
+      "wraps": ["cli_router", "static_scanner", "bundle_engine"]
+    },
+    {
+      "kind": "region",
+      "label": "LLM-Agnostic Playbook Knowledge Base",
+      "wraps": ["playbook_kb", "lite_playbook"]
+    }
+  ],
+  "connections": [
+    { "id": "repo-to-router", "from": "target_repo", "to": "cli_router", "label": "profile / git diff", "variant": "emphasis" },
+    { "id": "repo-to-scanner", "from": "target_repo", "to": "static_scanner", "label": "static scan", "variant": "security" },
+    { "id": "router-to-bundler", "from": "cli_router", "to": "bundle_engine", "label": "matched §X.Y + 9X.Y", "variant": "emphasis" },
+    { "id": "kb-to-bundler", "from": "playbook_kb", "to": "bundle_engine", "label": "fence-aware slice" },
+    { "id": "scanner-to-bundler", "from": "static_scanner", "to": "bundle_engine", "label": "redacted leads", "variant": "dashed" },
+    { "id": "scanner-to-out", "from": "static_scanner", "to": "deliverables", "label": "SARIF 2.1.0 / gate", "variant": "security" },
+    { "id": "bundler-to-llm", "from": "bundle_engine", "to": "llm_or_engineer", "label": "tailored bundle", "variant": "emphasis" },
+    { "id": "lite-to-llm", "from": "lite_playbook", "to": "llm_or_engineer", "label": "direct ~5.2K drop-in", "variant": "dashed" },
+    { "id": "llm-to-out", "from": "llm_or_engineer", "to": "deliverables", "label": "7Q-gated fixes + GRC", "variant": "emphasis" },
+    { "id": "ci-to-kb", "from": "ci_qa_gate", "to": "playbook_kb", "label": "12-check QA", "variant": "security" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "3-Tier Context Ladder",
+      "items": [
+        "Tier 1: sequrity-lite.md (~5.2K tok) for 8K-64K LLMs",
+        "Tier 2: sequrity_cli.py bundle / pr-bundle (-60% to -97%)",
+        "Tier 3: sequrity.md full single-file reference (~159K tok)"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Adaptive Verification Loop",
+      "items": [
+        "Phase-0 profiler routes 100% of security + 36 GRC modules",
+        "7-Question Gate + 11 FP traps eliminate speculative noise",
+        "5-Wave class-level fixes locked with regression tests"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Zero-Dependency Guardrails",
+      "items": [
+        "Python 3.10+ stdlib CLI with redacted SARIF 2.1.0 output",
+        "Fix Once, Satisfy Many cross-walk across 36 frameworks",
+        "12-check CI validates 129/129 slices & 429 §X.Y refs"
+      ]
+    }
+  ]
+}

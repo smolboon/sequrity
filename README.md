@@ -4,7 +4,42 @@
 
 > **100% LLM-Agnostic, Repo-Adaptive Security & Compliance Playbook Suite ([`sequrity.md`](./sequrity.md), [`sequrity-lite.md`](./sequrity-lite.md), and [`scripts/sequrity_cli.py`](./scripts/sequrity_cli.py)) to Make Any Repository Secure, Exploit-Free & Audit-Ready.**
 
-**[`sequrity.md`](./sequrity.md)** consolidates **85+ application, API, BaaS/Serverless, AI/MCP, Web3, cloud/IaC, datastore & infrastructure security hardening modules**, **16 operational workflows**, **608+ individually cited real-world vulnerability patterns**, and **36 global GRC & regulatory compliance frameworks** into **one self-contained, repo-adaptive Markdown handbook** — with zero proprietary plugins, zero slash-command runtime dependencies, and zero LLM vendor lock-in.
+---
+
+## The Problem `sequrity` Solves
+
+Shipping secure, compliant software today breaks down along five predictable fault lines:
+
+1. **Fragmented Security & Compliance Silos:** Application security checklists, cloud/K8s/IaC guides, AI/MCP and smart-contract threat models, and global compliance standards (`SOC 2`, `ISO 27001`, `GDPR`, `HIPAA`, `PCI DSS`, `EU AI Act`, `EU CRA`, `FedRAMP`, `DPDPA`, etc.) are scattered across hundreds of disconnected docs, vendor PDFs, and stale spreadsheets.
+2. **LLM Context Blowout & Speculative False Positives:** Dumping a massive generic security handbook into an AI assistant overwhelms `8K–128K` context windows, causes mid-audit drift, wastes tokens on irrelevant tech stacks (e.g., auditing Solidity or Spring rules on a Next.js + Supabase repo), and floods engineers with noisy `"could potentially"` false positives.
+3. **Vendor, Model & IDE Lock-In:** Most AI security kits require proprietary editor plugins, vendor-specific slash-command runtimes, or cloud-only SaaS subscriptions that fail with local open-weight models, web chat UIs, air-gapped environments, or standard CI pipelines.
+4. **Slow, Unfocused Pull Request Reviews:** Without diff-scoped guidance and deterministic pre-checks, PR reviews either skip security checks under delivery pressure or re-scan untouched parts of the codebase.
+5. **Duplicated Remediation Across Audits:** Engineering teams fix the same root causes (authZ, secrets, encryption, CI pinning, logging) repeatedly without mapping closed security PRs into reusable audit evidence across multiple overlapping regulations.
+
+---
+
+## What `sequrity` Offers
+
+`sequrity` solves all five problems in one self-contained, zero-dependency defensive engineering suite:
+
+- **One Unified, 100% LLM-Agnostic Knowledge Base:** Consolidates **85+ defensive security hardening modules** (Web/API, Next.js, Node, Python, Go, Rust, async workers, Electron/MV3, Supabase/Firebase & Serverless/Edge, AI/LLM/MCP/RAG, Web3/Solidity, AWS/GCP/Azure, Terraform/OpenTofu IaC, PostgreSQL/Redis/OpenSearch, Docker/K8s, IdP & Enterprise Perimeter), **16 operational workflows**, **608+ individually cited real-world vulnerability patterns**, and **all 36 global GRC & regulatory compliance frameworks** — ready for *any* cloud or local LLM (`8K–1M+` context), CI bot, or human engineer.
+- **Adaptive Phase-0 Routing & 3-Tier Context Ladder:** Automatically fingerprints your repository (or git PR diff), manifests, workflows, and target jurisdictions (`--jurisdictions EU,US-CA,IN,...`) so audits load **only** matched `§X.Y` security modules and `9X.Y` compliance frameworks — cutting prompt size by **60–97%** via [`sequrity-lite.md`](./sequrity-lite.md) (`~5.2K` tok), [`sequrity_cli.py bundle`](./scripts/sequrity_cli.py), or git-diff `pr-bundle`.
+- **Zero-False-Positive Verification & Class-Level Fixes:** Enforces a **5-Minute STRIDE-Light Threat Model Card** (`§2.1`), **7-Question Verification Gate** (`§2.3`), and **11 Battle-Tested False-Positive Traps** (`§2.4`) before applying **5-Wave class-level remediations** (`§2.7`) locked down with automated regression tests.
+- **Deterministic Zero-Dependency Pre-Scanner & SARIF 2.1.0 CI Gate:** [`scripts/sequrity_cli.py scan`](./scripts/sequrity_cli.py) (Python 3.10+ stdlib only, `17` ReDoS-safe rules) catches hardcoded secrets (automatically redacted in every output), `pull_request_target`/unpinned GitHub Actions, open Supabase/Firebase/Lambda configs, privileged containers, Terraform `0.0.0.0/0`/IMDSv1, and unsafe code sinks — exporting **GitHub Code Scanning SARIF 2.1.0**, JSON, `--fail-on` CI gates, or redacted leads embedded directly inside your LLM audit bundle (`--include-scan`).
+- **"Fix Once, Satisfy Many" Technical ↔ GRC Cross-Walk:** Maps every engineering fix in Parts 3–8 directly to control clauses and reusable CI evidence across all 36 frameworks in Parts 9A–9C, with built-in regulatory conflict resolvers (tokenized audit-log vs. PII retention splits, FIPS 140-3 / PQC, hardware FIDO2 MFA, private SBOMs).
+- **Self-Verified Playbook Integrity:** Continuously enforces its own quality rules via a 12-check CI validator (`308` anchors, `429` `§X.Y` cross-refs, `129/129` exhaustive shell slicer proofs, `32` `§3.2` + `17` CLI ReDoS-tested regexes), `25` stdlib unit tests, and a dogfooded 0-finding repo scan.
+
+---
+
+## Architecture
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="./docs/architecture-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="./docs/architecture-light.svg" />
+  <img alt="sequrity — Adaptive Repo Security & Compliance Architecture" src="./docs/architecture-light.svg" width="100%" />
+</picture>
+
+*Generated and source-verified with [Archify](https://github.com/tt-a1i/archify) ([`docs/architecture.archify.json`](./docs/architecture.archify.json)). Left-to-right: a target repository or git PR diff feeds the zero-dependency Python CLI (**Phase-0 Profiler & Router** + **17-rule Static Pre-Scanner**) which slices **only** matched modules from `sequrity.md` (or uses standalone `sequrity-lite.md`) into any LLM or engineer to produce 7Q-gated fixes, GRC evidence, and redacted SARIF 2.1.0 / PR gates — continuously verified by 12-check CI.*
 
 ---
 
@@ -13,7 +48,7 @@
 | Tier | Best For | Size / Est. Tokens | How to Run |
 |---|---|---:|---|
 | **Tier 1: [`sequrity-lite.md`](./sequrity-lite.md)** | `8K–64K` local/web LLMs, fast PR reviews, 60-sec pre-ship checks | `21 KB` / **`~5.2K` tok** | `curl -fsSL https://raw.githubusercontent.com/smolboon/sequrity/main/sequrity-lite.md -o sequrity-lite.md` |
-| **Tier 2: [`scripts/sequrity_cli.py`](./scripts/sequrity_cli.py)** | **Optimal depth + speed** — auto-profiles your repo or PR diff, runs deterministic **SARIF 2.1.0** pre-scans, and builds custom bundles containing **ONLY** matched `§X.Y` & `9X.Y` modules (**~60–96% smaller**) | **`~6K–55K` tok** (PR- or repo-tailored) | `python3 scripts/sequrity_cli.py pr-bundle . --include-scan -o pr-sequrity-bundle.md` *(Python 3.10+ stdlib only, zero `pip install`)* |
+| **Tier 2: [`scripts/sequrity_cli.py`](./scripts/sequrity_cli.py)** | **Optimal depth + speed** — auto-profiles your repo or PR diff, runs deterministic **SARIF 2.1.0** pre-scans, and builds custom bundles containing **ONLY** matched `§X.Y` & `9X.Y` modules (**~60–97% smaller**) | **`~6K–55K` tok** (PR- or repo-tailored) | `python3 scripts/sequrity_cli.py pr-bundle . --include-scan -o pr-sequrity-bundle.md` *(Python 3.10+ stdlib only, zero `pip install`)* |
 | **Tier 3: [`sequrity.md`](./sequrity.md)** | Full single-file drop-in reference for `≥200K–1M` LLMs, air-gapped teams, or manual slicing | `622 KB` / `~159K` tok | `curl -fsSL https://raw.githubusercontent.com/smolboon/sequrity/main/sequrity.md -o sequrity.md` |
 
 *(Tip: add `sequrity.md`, `sequrity-lite.md`, and `*-sequrity-bundle.md` to `.dockerignore` or `.gitignore` if you don't want to ship them in production builds. Every scan command inside `sequrity.md` and `sequrity_cli.py` automatically skips them to prevent self-hits.)*
@@ -25,7 +60,7 @@
 ### Option A — Zero-Dependency CLI (`profile`, `bundle`, `pr-bundle`, `scan`, `slice`, `list`, `diff`)
 
 ```bash
-# 1. Surgical PR Diff Bundle (~90-96% context reduction) + redacted pre-scan leads
+# 1. Surgical PR Diff Bundle (~90-97% context reduction) + redacted pre-scan leads
 python3 scripts/sequrity_cli.py pr-bundle /path/to/repo --base main --include-scan -o pr-sequrity-bundle.md
 
 # 2. Fast local deterministic pre-scanner with SARIF 2.1.0 (GitHub Code Scanning ready) & CI gating
@@ -107,5 +142,7 @@ This repository synthesizes and adapts two open-source projects into a unified d
 
 1. **[`elementalsouls/Claude-BugHunter`](https://github.com/elementalsouls/Claude-BugHunter)** by **Sachin Sharma (ElementalSoul)** — Code under **MIT**, methodology/content under **CC BY 4.0** (incorporating vendored foundations from [`shuvonsec/claude-bug-bounty`](https://github.com/shuvonsec/claude-bug-bounty) and community contributors; see [upstream credits](https://github.com/elementalsouls/Claude-BugHunter/blob/main/docs/credits.md)).
 2. **[`Sushegaad/Claude-Skills-Governance-Risk-and-Compliance`](https://github.com/Sushegaad/Claude-Skills-Governance-Risk-and-Compliance)** by **Hemant Naik (Sushegaad)** — **MIT License**.
+
+Architecture diagram generated and verified with **[`tt-a1i/archify`](https://github.com/tt-a1i/archify)** (Apache-2.0).
 
 See [`LICENSE`](./LICENSE) for full licensing terms and authorized-use notice.
