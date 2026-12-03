@@ -10,7 +10,7 @@
       "url": "https://github.com/smolboon/sequrity.git",
       "provider": "github",
       "link_mode": "web",
-      "revision": "b1f44b13c44804ecc206cd8053baa8046036d463"
+      "revision": "d65a8fb4e82f2701a9114780471e5be82d8ec07f"
     }
   },
   "components": [
@@ -27,15 +27,15 @@
       "id": "ci_qa_gate",
       "type": "security",
       "label": "Self-Verification CI",
-      "sublabel": "12-check QA + 25 tests",
+      "sublabel": "14-check QA + 34 tests",
       "tag": "SHA-pinned CI",
       "pos": [360, 48],
       "size": [224, 72],
-      "explanation": "GitHub Actions workflow (permissions: {}, 40-char SHA checkout) validates 308 anchors, 429 §X.Y refs, 129/129 slices, 32+17 ReDoS-safe regexes, 25 CLI unit tests, and 0-finding self-scan.",
+      "explanation": "GitHub Actions workflow (permissions: {}, 40-char SHA checkout) validates 308 anchors, 429 §X.Y refs, 129/129 slices, 32+25 ReDoS-safe rules, action.yml & pre-commit hooks, 34 CLI tests, and live uses: ./ dogfooding.",
       "sources": [
-        { "path": "scripts/validate_sequrity.py", "line": 1, "end_line": 477, "label": "12-check validator" },
-        { "path": "tests/test_sequrity_cli.py", "line": 1, "end_line": 453, "label": "25 stdlib tests" },
-        { "path": ".github/workflows/validate-playbook.yml", "line": 1, "end_line": 33, "label": "CI workflow" }
+        { "path": "scripts/validate_sequrity.py", "line": 1, "end_line": 543, "label": "14-check validator" },
+        { "path": "tests/test_sequrity_cli.py", "line": 1, "end_line": 658, "label": "34 stdlib tests" },
+        { "path": ".github/workflows/validate-playbook.yml", "line": 1, "end_line": 38, "label": "CI workflow" }
       ]
     },
     {
@@ -70,30 +70,30 @@
       "id": "cli_router",
       "type": "backend",
       "label": "Phase-0 Profiler & Router",
-      "sublabel": "profile / diff · 36 GRC",
+      "sublabel": "profile / init / diff",
       "tag": "100% routing",
       "pos": [360, 240],
       "size": [224, 72],
-      "explanation": "Fingerprints manifests, workflows, code signals, and explicit --jurisdictions flags to route only matched security (§X.Y) and compliance (9X.Y) modules, while diff tracks .security-snapshots/manifest.json drift.",
+      "explanation": "Fingerprints manifests, workflows, code signals, and --jurisdictions flags to route 100% of security (§X.Y) and 36 GRC frameworks, scaffolds .sequrityignore/CI via init, and tracks .security-snapshots/manifest.json drift.",
       "sources": [
-        { "path": "scripts/sequrity_cli.py", "line": 107, "end_line": 160, "label": "Signal & geo maps" },
-        { "path": "scripts/sequrity_cli.py", "line": 513, "end_line": 599, "label": "scan_repo profiler" },
-        { "path": "scripts/sequrity_cli.py", "line": 1158, "end_line": 1190, "label": "Surface diff" }
+        { "path": "scripts/sequrity_cli.py", "line": 110, "end_line": 162, "label": "Signal & geo maps" },
+        { "path": "scripts/sequrity_cli.py", "line": 705, "end_line": 792, "label": "scan_repo profiler" },
+        { "path": "scripts/sequrity_cli.py", "line": 1400, "end_line": 1460, "label": "init scaffolder" }
       ]
     },
     {
       "id": "static_scanner",
       "type": "security",
       "label": "Static Pre-Scanner",
-      "sublabel": "scan · 17 ReDoS-safe rules",
+      "sublabel": "25 rules · Action & hooks",
       "tag": "Redacted SARIF",
+      "explanation": "Runs 25 zero-dependency ReDoS-safe rules across secrets, CI workflows, AI/MCP, Web3, BaaS/Serverless, CORS, Docker, K8s, IaC, and sinks; packaged as action.yml and .pre-commit-hooks.yaml with redacted SARIF 2.1.0 & Markdown summaries.",
       "pos": [360, 410],
       "size": [224, 72],
-      "explanation": "Runs zero-dependency deterministic static rules across secrets, CI workflows, BaaS/Serverless, K8s, Terraform, and code sinks; redacts matched secrets and emits text, JSON, or SARIF 2.1.0 with --fail-on gating.",
       "sources": [
-        { "path": "scripts/sequrity_cli.py", "line": 179, "end_line": 392, "label": "17 scan rules" },
-        { "path": "scripts/sequrity_cli.py", "line": 691, "end_line": 742, "label": "run_static_scan" },
-        { "path": "scripts/sequrity_cli.py", "line": 745, "end_line": 814, "label": "SARIF 2.1.0 export" }
+        { "path": "scripts/sequrity_cli.py", "line": 180, "end_line": 491, "label": "25 static rules" },
+        { "path": "action.yml", "line": 1, "end_line": 215, "label": "Composite Action" },
+        { "path": ".pre-commit-hooks.yaml", "line": 1, "end_line": 13, "label": "Pre-commit hooks" }
       ]
     },
     {
@@ -104,11 +104,11 @@
       "tag": "-60 to -97% ctx",
       "pos": [744, 240],
       "size": [210, 72],
-      "explanation": "Fence-aware parser extracts exact Parts and modules from sequrity.md, prepends Micro-Core (§2.1/2.3-2.5) and 9X.0 GRC baselines, and emits compact repo- or git-diff-tailored bundles.",
+      "explanation": "Fence-aware parser extracts exact Parts, modules, or SEQ-* rule sections from sequrity.md, prepends Micro-Core (§2.1/2.3-2.5) and 9X.0 GRC baselines, and emits compact repo- or git-diff-tailored bundles.",
       "sources": [
-        { "path": "scripts/sequrity_cli.py", "line": 401, "end_line": 438, "label": "Fence-aware parser" },
-        { "path": "scripts/sequrity_cli.py", "line": 893, "end_line": 947, "label": "build_bundle" },
-        { "path": "scripts/sequrity_cli.py", "line": 1017, "end_line": 1051, "label": "Git-diff pr-bundle" }
+        { "path": "scripts/sequrity_cli.py", "line": 521, "end_line": 558, "label": "Fence-aware parser" },
+        { "path": "scripts/sequrity_cli.py", "line": 1136, "end_line": 1190, "label": "build_bundle" },
+        { "path": "scripts/sequrity_cli.py", "line": 1260, "end_line": 1294, "label": "Git-diff pr-bundle" }
       ]
     },
     {
@@ -133,7 +133,7 @@
   "boundaries": [
     {
       "kind": "region",
-      "label": "Zero-Dependency CLI Engine (Python 3.10+ stdlib)",
+      "label": "Zero-Dependency CLI, Action & Hooks (Python 3.10+ stdlib)",
       "wraps": ["cli_router", "static_scanner", "bundle_engine"]
     },
     {
@@ -152,7 +152,7 @@
     { "id": "bundler-to-llm", "from": "bundle_engine", "to": "llm_or_engineer", "label": "tailored bundle", "variant": "emphasis" },
     { "id": "lite-to-llm", "from": "lite_playbook", "to": "llm_or_engineer", "label": "direct ~5.2K drop-in", "variant": "dashed" },
     { "id": "llm-to-out", "from": "llm_or_engineer", "to": "deliverables", "label": "7Q-gated fixes + GRC", "variant": "emphasis" },
-    { "id": "ci-to-kb", "from": "ci_qa_gate", "to": "playbook_kb", "label": "12-check QA", "variant": "security" }
+    { "id": "ci-to-kb", "from": "ci_qa_gate", "to": "playbook_kb", "label": "14-check QA", "variant": "security" }
   ],
   "cards": [
     {
@@ -177,9 +177,9 @@
       "dot": "rose",
       "title": "Zero-Dependency Guardrails",
       "items": [
-        "Python 3.10+ stdlib CLI with redacted SARIF 2.1.0 output",
-        "Fix Once, Satisfy Many cross-walk across 36 frameworks",
-        "12-check CI validates 129/129 slices & 429 §X.Y refs"
+        "25 ReDoS-safe scan rules with redacted SARIF 2.1.0 output",
+        "Drop-in action.yml & .pre-commit-hooks.yaml with zero deps",
+        "14-check CI validates 129/129 slices, 429 §refs & 34 tests"
       ]
     }
   ]
