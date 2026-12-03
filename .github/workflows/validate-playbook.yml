@@ -29,5 +29,10 @@ jobs:
       - name: Run sequrity_cli unit tests
         run: python3 -m unittest discover -s tests -v
 
-      - name: Dogfood sequrity_cli static pre-scan
-        run: python3 scripts/sequrity_cli.py scan . --format text --fail-on P2
+      - name: Dogfood reusable GitHub Action (uses ./)
+        uses: ./
+        with:
+          mode: scan
+          fail-on: P2
+          sarif-file: sequrity.sarif
+          write-summary: "true"

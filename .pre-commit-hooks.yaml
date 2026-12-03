@@ -1,0 +1,13 @@
+- id: sequrity-scan
+  name: sequrity static pre-scan (P0 secrets & critical sinks)
+  description: Zero-dependency deterministic secret & P0 vulnerability pre-scan on staged files.
+  entry: scripts/sequrity_cli.py scan --fail-on P0 --files
+  language: script
+  types: [text]
+
+- id: sequrity-scan-strict
+  name: sequrity static pre-scan strict (P0 + P1)
+  description: Zero-dependency deterministic P0 + P1 vulnerability pre-scan on staged files.
+  entry: scripts/sequrity_cli.py scan --fail-on P1 --files
+  language: script
+  types: [text]

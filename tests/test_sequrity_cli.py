@@ -75,6 +75,12 @@ class TestPlaybookParser(unittest.TestCase):
         self.assertEqual(sorted(all_grc - cli_grc), [])
         self.assertEqual(sorted((cli_mods | cli_grc) - set(self.modules.keys())), [])
 
+    def test_all_25_scan_rules_map_to_real_playbook_modules(self) -> None:
+        catalog = cli.get_all_rule_catalog()
+        self.assertEqual(len(catalog), 25)
+        for rid, meta in catalog.items():
+            self.assertIn(meta["module"], self.modules, f"{rid} maps to missing module {meta['module']}")
+
 
 class TestRepoProfilerAndBundler(unittest.TestCase):
     @classmethod
@@ -228,7 +234,7 @@ class TestStaticPreScanner(unittest.TestCase):
             self.assertIn("sarif-2.1.0", sarif["$schema"])
             run0 = sarif["runs"][0]
             self.assertEqual(run0["tool"]["driver"]["name"], "sequrity_cli")
-            self.assertGreaterEqual(len(run0["tool"]["driver"]["rules"]), 15)
+            self.assertEqual(len(run0["tool"]["driver"]["rules"]), 25)
             self.assertEqual(len(run0["results"]), 1)
             r0 = run0["results"][0]
             self.assertEqual(r0["ruleId"], "SEQ-SQL-001")
@@ -305,6 +311,93 @@ class TestStaticPreScanner(unittest.TestCase):
                 self.assertIn(expected, ids)
             self.assertNotIn("SEQ-PY-001", ids)
 
+    def test_scan_ai_web3_go_python_db_rules(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo, "agent.py", "tool = PythonREPLTool()\nstore = FAISS.load_local('idx', emb, allow_dangerous_deserialization=True)\n")
+            _write(repo, "client.ts", "const ai = new OpenAI({ apiKey, dangerouslyAllowBrowser: true });\n")
+            _write(repo, "Vault.sol", "pragma solidity ^0.8.24;\ncontract V { function f() external { require(tx.origin == owner); } }\n")
+            _write(repo, "client.go", "cfg := &tls.Config{InsecureSkipVerify: true}\n")
+            _write(repo, "views.py", 'ALLOWED_HOSTS = ["*"]\nreturn render_template_string(user_tpl)\n')
+            _write(repo, "docker-compose.yml", "environment:\n  POSTGRES_HOST_AUTH_METHOD: trust\n")
+            _write(repo, "redis.conf", "protected-mode no\n")
+
+            res = cli.run_static_scan(repo)
+            ids = {f["rule_id"] for f in res["findings"]}
+            for expected in ("SEQ-AI-001", "SEQ-AI-002", "SEQ-WEB3-001", "SEQ-GO-001", "SEQ-PY-003", "SEQ-DB-001"):
+                self.assertIn(expected, ids)
+
+    def test_scan_multiline_cors_wildcard_with_credentials(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(
+                repo,
+                "bad_api.py",
+                "app.add_middleware(\n"
+                "    CORSMiddleware,\n"
+                '    allow_origins=["*"],\n'
+                "    allow_credentials=True,\n"
+                ")\n",
+            )
+            _write(
+                repo,
+                "good_api.py",
+                "app.add_middleware(\n"
+                "    CORSMiddleware,\n"
+                '    allow_origins=["https://app.example.com"],\n'
+                "    allow_credentials=True,\n"
+                ")\n",
+            )
+            res = cli.run_static_scan(repo)
+            self.assertEqual(len(res["findings"]), 1)
+            self.assertEqual(res["findings"][0]["rule_id"], "SEQ-CORS-001")
+            self.assertEqual(res["findings"][0]["file"], "bad_api.py")
+
+    def test_scan_dockerfile_root_and_pipe_to_shell(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(
+                repo,
+                "Dockerfile",
+                "FROM python:3.12-slim\n"
+                "RUN curl -fsSL https://example.com/install.sh | bash\n"
+                'CMD ["python3", "app.py"]\n',
+            )
+            _write(
+                repo,
+                "Dockerfile.hardened",
+                "FROM python:3.12-slim AS builder\n"
+                "RUN echo build\n"
+                "FROM python:3.12-slim\n"
+                "USER 10001:10001\n"
+                'CMD ["python3", "app.py"]\n',
+            )
+            res = cli.run_static_scan(repo)
+            files = [f["file"] for f in res["findings"]]
+            self.assertEqual(files, ["Dockerfile", "Dockerfile"])
+            self.assertTrue(all(f["rule_id"] == "SEQ-DOCKER-001" for f in res["findings"]))
+
+    def test_scan_sequrityignore_exclude_tests_and_rule_filters(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo, ".sequrityignore", "# ignore legacy\nlegacy/\n*.gen.py\n")
+            _write(repo, "legacy/old.py", "pickle.loads(x)\n")
+            _write(repo, "foo.gen.py", "pickle.loads(x)\n")
+            _write(repo, "tests/test_demo.py", "subprocess.run('x', shell=True)\n")
+            _write(repo, "src/app.py", "subprocess.run('x', shell=True)\n")
+
+            res_default = cli.run_static_scan(repo)
+            self.assertEqual(sorted(f["file"] for f in res_default["findings"]), ["src/app.py", "tests/test_demo.py"])
+
+            res_no_tests = cli.run_static_scan(repo, exclude_tests=True)
+            self.assertEqual([f["file"] for f in res_no_tests["findings"]], ["src/app.py"])
+
+            res_ignored = cli.run_static_scan(repo, exclude_tests=True, ignore_rules={"SEQ-PY-001"})
+            self.assertEqual(res_ignored["total_findings"], 0)
+
+            res_only = cli.run_static_scan(repo, only_rules={"SEQ-SEC-001"})
+            self.assertEqual(res_only["total_findings"], 0)
+
 
 class TestCLICommands(unittest.TestCase):
     def _run_cli(self, argv: list[str]) -> tuple[int, str, str]:
@@ -320,25 +413,66 @@ class TestCLICommands(unittest.TestCase):
         parser = cli.build_parser()
         root_help = parser.format_help()
         self.assertIn("pr-bundle", root_help)
-        for subcmd in ("profile", "bundle", "pr-bundle", "scan", "slice", "list", "diff"):
+        for subcmd in ("profile", "bundle", "pr-bundle", "scan", "explain", "init", "slice", "list", "diff"):
             rc, out, _ = self._run_cli([subcmd, "--help"])
             self.assertEqual(rc, 0, f"--help failed for {subcmd}")
             self.assertIn(subcmd, out)
 
-    def test_slice_supports_modules_parts_and_trailing_playbook_flag(self) -> None:
-        rc, out, _ = self._run_cli(["slice", "2.7", "5.10", "6", "7.14", "9B.1", "--playbook", str(PLAYBOOK)])
+    def test_slice_supports_modules_parts_rules_and_trailing_playbook_flag(self) -> None:
+        rc, out, _ = self._run_cli(["slice", "2.7", "5.10", "6", "7.14", "9B.1", "SEQ-BAAS-001", "--playbook", str(PLAYBOOK)])
         self.assertEqual(rc, 0)
         self.assertIn("### 2.7 ", out)
         self.assertIn("### 5.10 ", out)
         self.assertIn("## Part 6:", out)
         self.assertIn("### 7.14 Supabase", out)
         self.assertIn("### 9B.1 ", out)
+        self.assertIn("Rule `SEQ-BAAS-001`", out)
         self.assertTrue(_fences_balanced(out))
 
     def test_slice_unknown_id_returns_2(self) -> None:
         rc, _, err = self._run_cli(["slice", "99.99", "--playbook", str(PLAYBOOK)])
         self.assertEqual(rc, 2)
-        self.assertIn("unknown Part/module ID", err)
+        self.assertIn("unknown Part/module/rule ID", err)
+
+    def test_explain_list_single_and_with_module(self) -> None:
+        rc_ls, out_ls, _ = self._run_cli(["explain", "--list"])
+        self.assertEqual(rc_ls, 0)
+        self.assertIn("(25)", out_ls)
+        self.assertIn("SEQ-AI-001", out_ls)
+
+        rc_one, out_one, _ = self._run_cli(["explain", "SEQ-AI-001", "--with-module", "--playbook", str(PLAYBOOK)])
+        self.assertEqual(rc_one, 0)
+        self.assertIn("sequrity.md §8.1", out_one)
+        self.assertIn("### 8.1 ", out_one)
+
+        rc_bad, _, err_bad = self._run_cli(["explain", "SEQ-NOPE-999"])
+        self.assertEqual(rc_bad, 2)
+        self.assertIn("unknown rule ID", err_bad)
+
+    def test_init_scaffolds_ignore_without_clobbering_and_supports_force(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo, "package.json", '{"dependencies": {"next": "15.0.0"}}')
+            rc1, out1, _ = self._run_cli(["init", str(repo), "--org-tier", "startup", "--jurisdictions", "EU"])
+            self.assertEqual(rc1, 0)
+            self.assertIn("wrote starter file", out1)
+            self.assertIn("jurisdictions: EU", out1)
+            self.assertIn("sequrity-scan", out1)
+            ignore_file = repo / ".sequrityignore"
+            self.assertTrue(ignore_file.is_file())
+
+            # Custom user line must survive second init without --force
+            ignore_file.write_text("# custom\nmy-dir/\n", encoding="utf-8")
+            rc2, out2, _ = self._run_cli(["init", str(repo)])
+            self.assertEqual(rc2, 0)
+            self.assertIn("preserved existing file", out2)
+            self.assertIn("my-dir/", ignore_file.read_text(encoding="utf-8"))
+
+            # --force overwrites starter .sequrityignore
+            rc3, out3, _ = self._run_cli(["init", str(repo), "--force"])
+            self.assertEqual(rc3, 0)
+            self.assertIn("wrote starter file", out3)
+            self.assertNotIn("my-dir/", ignore_file.read_text(encoding="utf-8"))
 
     def test_list_parts_command(self) -> None:
         rc, out, _ = self._run_cli(["list", "--kind", "parts", "--playbook", str(PLAYBOOK)])
@@ -376,7 +510,6 @@ class TestCLICommands(unittest.TestCase):
             subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True, env=git_env)
             subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True, env=git_env)
 
-            # Feature branch touches ONLY a Supabase migration and a workflow (NOT Solidity/Android!)
             subprocess.run(["git", "-C", str(repo), "checkout", "-b", "feat/rls"], check=True, capture_output=True, env=git_env)
             _write(repo, "supabase/migrations/02.sql", "-- supabase rls policy\nALTER TABLE public.t ENABLE ROW LEVEL SECURITY;\n")
             _write(repo, ".github/workflows/ci.yml", "name: ci\non: push\npermissions: {}\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n")
@@ -393,7 +526,6 @@ class TestCLICommands(unittest.TestCase):
             self.assertIn("SEQ-CI-002", out)
             self.assertIn("### 7.14 Supabase", out)
             self.assertIn("### 3.6 ", out)
-            # Untouched Solidity & Android files must NOT bloat the PR bundle!
             self.assertNotIn("### 8.3 Smart Contracts", out)
             self.assertNotIn("### 7.9 ", out)
             self.assertTrue(_fences_balanced(out))
@@ -412,15 +544,35 @@ class TestCLICommands(unittest.TestCase):
             self.assertIn("### 7.12 ", out)
             self.assertNotIn("### 8.3 Smart Contracts", out)
 
+    def test_scan_precommit_invocation_shape_and_markdown_verdict(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            f_bad = _write(repo, "bad.py", "pickle.loads(data)\n")
+            f_ok = _write(repo, "ok.py", "print('safe')\n")
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(repo)
+                rc_ok, out_ok, _ = self._run_cli(["scan", "--format", "markdown", "--fail-on", "P0", "--files", "ok.py"])
+                self.assertEqual(rc_ok, 0)
+                self.assertIn("`PASS`", out_ok)
+
+                rc_bad, out_bad, _ = self._run_cli(["scan", "--format", "markdown", "--fail-on", "P0", "--files", str(f_bad)])
+                self.assertEqual(rc_bad, 1)
+                self.assertIn("`BLOCK_MERGE`", out_bad)
+                self.assertIn("SEQ-PY-002", out_bad)
+            finally:
+                os.chdir(old_cwd)
+
     def test_scan_cli_fail_on_exit_codes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
             _write(repo, ".github/workflows/ci.yml", "name: ci\non: push\njobs:\n  b:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n")
-            # Only SEQ-CI-004 (P2) exists -> --fail-on P0 passes (0), --fail-on P2 fails (1)
             rc_p0, _, _ = self._run_cli(["scan", str(repo), "--fail-on", "P0"])
             rc_p2, _, _ = self._run_cli(["scan", str(repo), "--fail-on", "P2"])
+            rc_none, _, _ = self._run_cli(["scan", str(repo), "--fail-on", "none"])
             self.assertEqual(rc_p0, 0)
             self.assertEqual(rc_p2, 1)
+            self.assertEqual(rc_none, 0)
 
     def test_diff_snapshot_and_surface_delta_detection(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -447,6 +599,59 @@ class TestCLICommands(unittest.TestCase):
             self.assertIn("Dockerfile", d3["deltas"]["manifests"]["added"])
             self.assertIn("3.6", d3["deltas"]["all_modules"]["added"])
             self.assertIn("8.6", d3["deltas"]["all_modules"]["added"])
+
+    def test_composite_action_yml_runner_end_to_end(self) -> None:
+        action_txt = (ROOT / "action.yml").read_text(encoding="utf-8")
+        marker = "      run: |\n"
+        self.assertIn(marker, action_txt)
+        run_lines = []
+        for line in action_txt.split(marker, 1)[1].splitlines():
+            run_lines.append(line[8:] if line.startswith("        ") else line)
+        run_script = "\n".join(run_lines) + "\n"
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = base / "demo"
+            _write(repo, "app.py", "print('clean')\n")
+            gh_out = base / "gh_output.txt"
+            gh_sum = base / "gh_summary.md"
+            sarif_p = base / "out.sarif"
+            bundle_p = base / "out.md"
+
+            env = {
+                **os.environ,
+                "ACTION_PATH": str(ROOT),
+                "GH_BASE_REF": "",
+                "INPUT_MODE": "bundle",
+                "INPUT_PATH": str(repo),
+                "INPUT_FAIL_ON": "P1",
+                "INPUT_CHANGED_ONLY": "false",
+                "INPUT_BASE_REF": "",
+                "INPUT_ORG_TIER": "startup",
+                "INPUT_JURISDICTIONS": "EU",
+                "INPUT_EXCLUDE_TESTS": "false",
+                "INPUT_IGNORE_RULES": "",
+                "INPUT_SARIF_FILE": str(sarif_p),
+                "INPUT_BUNDLE_FILE": str(bundle_p),
+                "INPUT_WRITE_SUMMARY": "true",
+                "GITHUB_OUTPUT": str(gh_out),
+                "GITHUB_STEP_SUMMARY": str(gh_sum),
+            }
+            r_ok = subprocess.run(["bash", "-e"], input=run_script, text=True, capture_output=True, env=env)
+            self.assertEqual(r_ok.returncode, 0, r_ok.stderr)
+            self.assertIn("verdict=PASS", gh_out.read_text(encoding="utf-8"))
+            self.assertIn("`PASS`", gh_sum.read_text(encoding="utf-8"))
+            self.assertEqual(json.loads(sarif_p.read_text(encoding="utf-8"))["version"], "2.1.0")
+            self.assertTrue(bundle_p.is_file())
+
+            # Now introduce a P0 sink -> action must emit verdict=BLOCK, write SARIF, and exit 1
+            _write(repo, "bad.py", "pickle.loads(raw)\n")
+            gh_out.unlink()
+            r_bad = subprocess.run(["bash", "-e"], input=run_script, text=True, capture_output=True, env=env)
+            self.assertEqual(r_bad.returncode, 1)
+            out_map = gh_out.read_text(encoding="utf-8")
+            self.assertIn("verdict=BLOCK", out_map)
+            self.assertIn("p0-count=1", out_map)
 
 
 if __name__ == "__main__":

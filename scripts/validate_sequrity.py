@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-contained CI quality gate for sequrity.md, sequrity-lite.md, sequrity_cli.py, and workflows.
+"""Self-contained CI quality gate for sequrity.md, sequrity-lite.md, sequrity_cli.py, action.yml, hooks & workflows.
 
 Verifies:
  1. Balanced code fences and Markdown table column consistency in sequrity.md
@@ -13,12 +13,15 @@ Verifies:
  9. Strict self-audit of .github/workflows/*.yml (valid YAML, permissions: {}, 40-char SHA pins, persist-credentials: false)
 10. Playbook hygiene: zero unpinned `actions/*@vN` tags and zero LLM/vendor lock-in in the operational body
 11. Prose `§X.Y` cross-reference integrity across sequrity.md and sequrity-lite.md (0 dangling section IDs)
-12. CLI 100% security + 36/36 GRC routing coverage, SCAN_RULES ReDoS check, and 0-finding repo self-scan dogfooding
+12. CLI 100% security + 36/36 GRC routing coverage & 0-finding repo self-scan dogfooding
+13. Reusable action.yml & .pre-commit-hooks.yaml YAML, bash syntax, executable check, and zero input shell-interpolation audit
+14. All 25 CLI static pre-scanner rules map to real sequrity.md modules and pass 20 KB ReDoS latency (<50ms)
 """
 from __future__ import annotations
 
 import ast
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -31,6 +34,8 @@ ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "sequrity.md"
 LITE_DOC = ROOT / "sequrity-lite.md"
 WORKFLOWS_DIR = ROOT / ".github" / "workflows"
+ACTION_YML = ROOT / "action.yml"
+PRECOMMIT_YML = ROOT / ".pre-commit-hooks.yaml"
 
 sys.path.insert(0, str(ROOT / "scripts"))
 import sequrity_cli as cli  # noqa: E402
@@ -49,26 +54,36 @@ def github_slug(heading_text: str) -> str:
     return "".join(ch for ch in s if ch.isalnum() or ch in (" ", "-", "_")).replace(" ", "-")
 
 
-def check_yaml(code: str) -> str | None:
+def load_yaml_obj(code: str) -> tuple[object | None, str | None]:
     try:
         import yaml  # type: ignore
 
-        list(yaml.safe_load_all(code))
-        return None
+        docs = list(yaml.safe_load_all(code))
+        return (docs[0] if len(docs) == 1 else docs), None
     except ImportError:
         pass
     except Exception as e:
-        return str(e)
+        return None, str(e)
 
     if shutil.which("ruby"):
         r = subprocess.run(
-            ["ruby", "-ryaml", "-e", "YAML.load_stream($stdin.read)"],
+            ["ruby", "-ryaml", "-rjson", "-e", "docs = YAML.load_stream($stdin.read); puts JSON.generate(docs.length == 1 ? docs[0] : docs)"],
             input=code,
             text=True,
             capture_output=True,
         )
-        return None if r.returncode == 0 else r.stderr.strip()
-    return "Neither PyYAML nor ruby available to validate YAML"
+        if r.returncode != 0:
+            return None, r.stderr.strip()
+        try:
+            return json.loads(r.stdout), None
+        except Exception:
+            return None, None
+    return None, "Neither PyYAML nor ruby available to validate YAML"
+
+
+def check_yaml(code: str) -> str | None:
+    _, err = load_yaml_obj(code)
+    return err
 
 
 def validate_markdown_tables(lines: list[str], label: str, errors: list[str]) -> None:
@@ -214,6 +229,49 @@ def verify_workflows(errors: list[str]) -> int:
     return len(wf_files)
 
 
+def verify_action_and_precommit(errors: list[str]) -> int:
+    """Check 13: Audit reusable action.yml and .pre-commit-hooks.yaml for syntax & §3.6 security."""
+    checked = 0
+    if not ACTION_YML.is_file():
+        errors.append("action.yml is missing")
+    else:
+        checked += 1
+        obj, err = load_yaml_obj(ACTION_YML.read_text(encoding="utf-8"))
+        if err:
+            errors.append(f"action.yml YAML error: {err[:120]}")
+        elif isinstance(obj, dict):
+            runs = obj.get("runs", {})
+            if runs.get("using") != "composite":
+                errors.append("action.yml runs.using must be 'composite'")
+            for step in runs.get("steps", []):
+                run_body = step.get("run", "")
+                if run_body:
+                    if "${{" in run_body:
+                        errors.append("action.yml: unsafe ${{ }} interpolation inside run: block (must pass via env:)")
+                    r = subprocess.run(["bash", "-n"], input=run_body, text=True, capture_output=True)
+                    if r.returncode != 0:
+                        errors.append(f"action.yml run bash syntax error: {r.stderr.strip()[:120]}")
+
+    if not PRECOMMIT_YML.is_file():
+        errors.append(".pre-commit-hooks.yaml is missing")
+    else:
+        checked += 1
+        obj, err = load_yaml_obj(PRECOMMIT_YML.read_text(encoding="utf-8"))
+        if err:
+            errors.append(f".pre-commit-hooks.yaml YAML error: {err[:120]}")
+        elif not isinstance(obj, list) or not obj:
+            errors.append(".pre-commit-hooks.yaml must define a non-empty list of hooks")
+        else:
+            for hook in obj:
+                if hook.get("language") != "script":
+                    errors.append(f".pre-commit-hooks.yaml hook '{hook.get('id')}' should use language: script")
+                entry_bin = str(hook.get("entry", "")).split()[0]
+                target = ROOT / entry_bin
+                if not target.is_file() or not os.access(target, os.X_OK):
+                    errors.append(f".pre-commit-hooks.yaml entry '{entry_bin}' is missing or not executable")
+    return checked
+
+
 def verify_prose_section_refs(valid_modules: set[str], errors: list[str]) -> int:
     sec_pat = re.compile(r"§((?:[1-8]|10)\.\d+|9[ABC]\.\d+)")
     checked = 0
@@ -235,7 +293,7 @@ def verify_prose_section_refs(valid_modules: set[str], errors: list[str]) -> int
     return checked
 
 
-def verify_cli_routing_and_self_scan(modules: dict[str, str], errors: list[str]) -> tuple[int, float]:
+def verify_cli_routing_rules_and_self_scan(modules: dict[str, str], errors: list[str]) -> tuple[int, float]:
     cli_mods = {"3.1", "3.2", "3.7", "3.6", "8.6", "7.9", "7.10", "8.3", "8.9", "7.14", "7.15"}
     cli_grc: set[str] = set()
     for tl in cli.ORG_TIER_BASELINES.values():
@@ -258,7 +316,12 @@ def verify_cli_routing_and_self_scan(modules: dict[str, str], errors: list[str])
     if invalid_ids:
         errors.append(f"sequrity_cli.py routes nonexistent section ID(s): {invalid_ids}")
 
-    # Verify SCAN_RULES ReDoS safety (<50ms on 20 KB minified input)
+    # Check 14: Verify every rule in the 25-rule catalog maps to a real sequrity.md module + ReDoS safety
+    catalog = cli.get_all_rule_catalog()
+    for rid, meta in catalog.items():
+        if meta["module"] not in modules:
+            errors.append(f"sequrity_cli.py rule {rid} maps to unknown module §{meta['module']}")
+
     adv = ("var a='" + "A" * 90 + "'; subprocess.run(x" + " " * 60 + "); yaml.load(f" + " " * 60 + "); torch.load(m" + " " * 60 + "); ") * 80
     max_scan_ms = 0.0
     for rule in cli.SCAN_RULES:
@@ -272,9 +335,9 @@ def verify_cli_routing_and_self_scan(modules: dict[str, str], errors: list[str])
     # Dogfood static pre-scan against this repo itself (must produce 0 findings)
     self_scan = cli.run_static_scan(ROOT)
     if self_scan["total_findings"] > 0:
-        errors.append(f"sequrity_cli.py self-scan reported {self_scan['total_findings']} finding(s) on repo")
+        errors.append(f"sequrity_cli.py self-scan reported {self_scan['total_findings']} finding(s) on repo: {self_scan['findings'][:3]}")
 
-    return len(cli.SCAN_RULES) + len(cli.WORKFLOW_RULE_META), max_scan_ms
+    return len(catalog), max_scan_ms
 
 
 def main() -> int:
@@ -399,7 +462,7 @@ def main() -> int:
                     if r.returncode == 2:
                         errors.append(f"L{sl + offset}: rg exited rc=2: {r.stderr.strip()[:100]}")
                     elif any(
-                        out_line.split(":", 1)[0].lstrip("./") == "sequrity.md"
+                        out_line.split(":", 1)[0].removeprefix("./") == "sequrity.md"
                         for out_line in r.stdout.splitlines()
                     ):
                         errors.append(f"L{sl + offset}: rg self-hit on sequrity.md: {s[:80]}")
@@ -455,15 +518,18 @@ def main() -> int:
     # 11. Prose §X.Y cross-reference integrity
     sec_refs_checked = verify_prose_section_refs(set(modules.keys()), errors)
 
-    # 12. CLI 100% routing coverage, SCAN_RULES ReDoS check & repo self-scan dogfooding
-    scan_rules_count, max_scan_ms = verify_cli_routing_and_self_scan(modules, errors)
+    # 12 & 14. CLI 100% routing coverage, all 25 rules verified, ReDoS check & repo self-scan dogfooding
+    scan_rules_count, max_scan_ms = verify_cli_routing_rules_and_self_scan(modules, errors)
+
+    # 13. Reusable action.yml & .pre-commit-hooks.yaml security & syntax audit
+    integrations_checked = verify_action_and_precommit(errors)
 
     print(
         f"sequrity QA: {len(lines):,}L | {len(blocks)} blocks | {anchor_count} anchors | "
         f"{coord_count} coords | {sec_refs_checked} §refs | syntax={counts} | rg_live={rg_checked} | "
         f"slices={slices_verified}/{len(parts) + len(modules)} | "
         f"regex={regex_count} ({max_redos_ms:.2f}ms) | scan_rules={scan_rules_count} ({max_scan_ms:.2f}ms) | "
-        f"lite={lite_lines}L (~{lite_toks:,} tok) | workflows={wf_count} | errors={len(errors)}"
+        f"lite={lite_lines}L (~{lite_toks:,} tok) | workflows={wf_count} | integrations={integrations_checked} | errors={len(errors)}"
     )
     if errors:
         for e in errors:

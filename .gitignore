@@ -9,5 +9,6 @@ __pycache__/
 engagement_journal.jsonl
 *-sequrity-bundle.md
 sequrity-bundle.md
+*.sarif
 *.har
 *.pcap

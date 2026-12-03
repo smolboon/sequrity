@@ -5,8 +5,10 @@ Subcommands:
   profile   <repo>   Fingerprint a repo and emit its filled Repo Profile Card + token savings
   bundle    <repo>   Generate a custom repo-tailored .md playbook containing ONLY matched modules
   pr-bundle <repo>   Generate a tiny git-diff-scoped PR Gate bundle (~90-97% context reduction)
-  scan      <repo>   Fast deterministic local pre-scanner with redacted text/JSON/SARIF 2.1.0 output
-  slice     <ids..>  Extract exact Part (e.g., 6, 7, 9A) or module (e.g., 2.7, 7.14, 9B.1) slices
+  scan      <repo>   Fast deterministic local pre-scanner (25 ReDoS-safe rules; text/JSON/MD/SARIF)
+  explain   <id>     Explain a SEQ-* rule (or list all 25 rules) and show its sequrity.md section
+  init      <repo>   Scaffold .sequrityignore and emit tailored CI / pre-commit starter snippets
+  slice     <ids..>  Extract exact Part (e.g., 6, 7, 9A), module (e.g., 2.7, 7.14), or SEQ-* rule
   list               List all available Part and module IDs with line/token sizes
   diff      <repo>   Snapshot and diff a repo's security-relevant surface manifest
 """
@@ -23,7 +25,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-CLI_VERSION = "1.2.1"
+CLI_VERSION = "1.3.0"
 DEFAULT_PLAYBOOK = Path(__file__).resolve().parent.parent / "sequrity.md"
 
 SKIP_DIRS = {
@@ -60,6 +62,7 @@ SKIP_FILES = {
     "go.sum",
     "composer.lock",
 }
+TEST_PATH_PARTS = {"tests", "test", "__tests__", "spec", "specs", "fixtures", "__fixtures__", "testdata"}
 MAX_SCAN_BYTES = 512_000
 
 MANIFEST_PATTERNS = {
@@ -143,7 +146,6 @@ SIGNAL_SPECS: list[tuple[str, re.Pattern[str], list[str], list[str]]] = [
     ("export_gov_ot", re.compile(r'\b(itar|usml|ear99|5d002|fedramp|cmmc|fips|modbus|dnp3|scada|opcua|tsa|nis2|eu-cra)\b', re.I), ["3.5", "4.4"], ["9A.8", "9A.9", "9C.7", "9C.8", "9C.9", "9C.10", "9C.11", "9C.12"]),
 ]
 
-# Explicit jurisdiction -> GRC framework resolver (activates statutory overlays even if code lacks literal keywords)
 JURISDICTION_GRC_MAP: dict[str, list[str]] = {
     "EU": ["9B.1", "9C.7", "9C.8"],
     "UK": ["9B.1", "9A.6"],
@@ -159,7 +161,6 @@ JURISDICTION_GRC_MAP: dict[str, list[str]] = {
     "NZ": ["9A.11"],
 }
 
-# Tier priority order (lower number = audited earlier in Pass 1)
 MODULE_TIER: dict[str, int] = {
     "3.2": 1, "4.1": 1, "4.2": 1, "4.3": 1, "4.4": 1, "4.5": 1, "4.6": 1, "4.7": 1, "4.8": 1, "8.3": 1, "8.7": 1,
     "3.6": 2, "5.1": 2, "5.2": 2, "5.3": 2, "5.4": 2, "5.5": 2, "5.6": 2, "5.7": 2, "5.8": 2, "8.8": 2,
@@ -175,7 +176,7 @@ ORG_TIER_BASELINES: dict[str, list[str]] = {
 
 SEV_RANK: dict[str, int] = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 
-# High-precision, ReDoS-safe deterministic pre-scanner rules (100% stdlib, zero external deps)
+# 19 line-level ReDoS-safe deterministic rules + 6 structural multi-line analyzers = 25 total rules
 SCAN_RULES: list[dict[str, Any]] = [
     {
         "id": "SEQ-SEC-001",
@@ -238,6 +239,58 @@ SCAN_RULES: list[dict[str, Any]] = [
         "remediation": "Set `authorization_type = AWS_IAM` or enforce verified JWT/HMAC authentication inside the handler (§7.14, §8.4).",
     },
     {
+        "id": "SEQ-AI-001",
+        "title": "Unsafe AI / Agent Code Execution or Pickle Deserialization Flag",
+        "severity": "P0",
+        "cwe": "CWE-94",
+        "module": "8.1",
+        "controls": "OWASP-LLM05 | ASI05 | ISO42001:A.8",
+        "globs": ["*.py", "*.js", "*.ts", "*.tsx"],
+        "redact": False,
+        "regex": re.compile(
+            r"\b(?:PythonREPLTool|ShellTool|PALChain)\b"
+            r"|\ballow_dangerous_(?:code|deserialization)\s*=\s*True\b"
+            r"|\btrust_remote_code\s*=\s*True\b"
+        ),
+        "remediation": "Ban PythonREPLTool/ShellTool and dangerous deserialization/remote-code flags in production; use sandboxed typed tools and safetensors (§8.1, §5.4).",
+    },
+    {
+        "id": "SEQ-AI-002",
+        "title": "LLM SDK API Key Exposed to Browser Client (dangerouslyAllowBrowser)",
+        "severity": "P1",
+        "cwe": "CWE-798",
+        "module": "8.1",
+        "controls": "OWASP-LLM02 | SOC2:CC6.1 | ISO27001:A.8.24",
+        "globs": ["*.js", "*.jsx", "*.ts", "*.tsx", "*.mjs"],
+        "redact": False,
+        "regex": re.compile(r"\bdangerouslyAllowBrowser\s*:\s*true\b"),
+        "remediation": "Proxy LLM API calls through an authenticated backend with server-side rate limiting and budget caps instead of shipping API keys to browsers (§8.1).",
+    },
+    {
+        "id": "SEQ-WEB3-001",
+        "title": "Solidity tx.origin Authorization or selfdestruct Primitive",
+        "severity": "P0",
+        "cwe": "CWE-284",
+        "module": "8.3",
+        "controls": "SWC-115 | OWASP-SC01",
+        "globs": ["*.sol"],
+        "redact": False,
+        "regex": re.compile(r"(?:require|if)\s*\([^)]*\btx\.origin\b|\bselfdestruct\s*\("),
+        "remediation": "Use `msg.sender` (never `tx.origin`) for authorization checks and remove `selfdestruct` in modern EVM contracts (§8.3).",
+    },
+    {
+        "id": "SEQ-GO-001",
+        "title": "Go TLS Certificate Verification Disabled (InsecureSkipVerify: true)",
+        "severity": "P1",
+        "cwe": "CWE-295",
+        "module": "7.12",
+        "controls": "OWASP:A02 | SOC2:CC6.7 | PCI:4.2",
+        "globs": ["*.go"],
+        "redact": False,
+        "regex": re.compile(r"\bInsecureSkipVerify\s*:\s*true\b"),
+        "remediation": "Remove `InsecureSkipVerify: true` and configure trusted root CAs via `tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}` (§7.12, §3.5).",
+    },
+    {
         "id": "SEQ-PY-001",
         "title": "Unsafe Python Subprocess Shell Invocation (shell=True)",
         "severity": "P1",
@@ -264,6 +317,18 @@ SCAN_RULES: list[dict[str, Any]] = [
             r"|\btorch\.load\((?:(?!weights_only\s*=\s*True)[^)])*\)"
         ),
         "remediation": "Use JSON/Protobuf/`yaml.safe_load()`/`safetensors` or `torch.load(..., weights_only=True)` (§5.4).",
+    },
+    {
+        "id": "SEQ-PY-003",
+        "title": "Python Web Template SSTI or Wildcard Django ALLOWED_HOSTS",
+        "severity": "P1",
+        "cwe": "CWE-1336",
+        "module": "7.11",
+        "controls": "OWASP:A03 | SOC2:CC6.6 | PCI:6.2.4",
+        "globs": ["*.py"],
+        "redact": False,
+        "regex": re.compile(r"""\brender_template_string\s*\(|ALLOWED_HOSTS\s*=\s*\[\s*["']\*["']\s*\]"""),
+        "remediation": "Render static template files via `render_template()` with context variables and pin exact `ALLOWED_HOSTS` domains (§7.11, §5.3).",
     },
     {
         "id": "SEQ-JS-001",
@@ -330,8 +395,20 @@ SCAN_RULES: list[dict[str, Any]] = [
         "remediation": "Remove `privileged: true`, `hostPID`, and `docker.sock` mounts; enforce `runAsNonRoot: true`, `readOnlyRootFilesystem: true`, and `drop: [ALL]` (§8.6).",
     },
     {
+        "id": "SEQ-DB-001",
+        "title": "Unauthenticated Datastore Setting (Postgres trust / Redis protected-mode no)",
+        "severity": "P1",
+        "cwe": "CWE-306",
+        "module": "8.4",
+        "controls": "CIS-DB | SOC2:CC6.1 | ISO27001:A.8.20",
+        "globs": ["*.yml", "*.yaml", "*.conf", "*.env*", "Dockerfile*"],
+        "redact": False,
+        "regex": re.compile(r"""POSTGRES_HOST_AUTH_METHOD\s*[:=]\s*["']?trust\b|^\s*protected-mode\s+no\b"""),
+        "remediation": "Enforce PostgreSQL `scram-sha-256` with least-privilege credentials and Redis `protected-mode yes` + ACLs + TLS (§8.4).",
+    },
+    {
         "id": "SEQ-IAC-001",
-        "title": "IMDSv1 Enabled or Unencrypted Terraform State/Storage",
+        "title": "IMDSv1 Enabled or Public Terraform Storage/Database Resource",
         "severity": "P1",
         "cwe": "CWE-200",
         "module": "8.4",
@@ -355,14 +432,15 @@ SCAN_RULES: list[dict[str, Any]] = [
     },
 ]
 
-# Metadata for dedicated GitHub Actions workflow analyzer rules
-WORKFLOW_RULE_META: dict[str, dict[str, str]] = {
+# Structural / multi-line analyzer rules (CI workflows, CORS, Dockerfiles)
+STRUCTURAL_RULE_META: dict[str, dict[str, str]] = {
     "SEQ-CI-001": {
         "title": "pull_request_target With Untrusted PR Head Checkout (CI RCE)",
         "severity": "P0",
         "cwe": "CWE-829",
         "module": "3.6",
         "controls": "SLSA | SOC2:CC8.1 | ISO27001:A.8.25",
+        "globs": ".github/workflows/*.yml",
         "remediation": "Never check out `github.event.pull_request.head` inside `pull_request_target`; split untrusted PR execution from privileged `workflow_run` (§3.6).",
     },
     "SEQ-CI-002": {
@@ -371,6 +449,7 @@ WORKFLOW_RULE_META: dict[str, dict[str, str]] = {
         "cwe": "CWE-829",
         "module": "3.6",
         "controls": "SLSA | SOC2:CC8.1 | ISO27001:A.8.25",
+        "globs": ".github/workflows/*.yml",
         "remediation": "Pin every external `uses:` action to a full 40-character commit SHA with a version comment (§3.6).",
     },
     "SEQ-CI-003": {
@@ -379,6 +458,7 @@ WORKFLOW_RULE_META: dict[str, dict[str, str]] = {
         "cwe": "CWE-78",
         "module": "3.6",
         "controls": "OWASP:A03 | SOC2:CC8.1 | ISO27001:A.8.25",
+        "globs": ".github/workflows/*.yml",
         "remediation": "Pass untrusted event fields via `env:` variables and double-quote them inside `run:` scripts (§3.6).",
     },
     "SEQ-CI-004": {
@@ -387,9 +467,49 @@ WORKFLOW_RULE_META: dict[str, dict[str, str]] = {
         "cwe": "CWE-250",
         "module": "3.6",
         "controls": "SLSA | SOC2:CC6.3 | ISO27001:A.8.25",
+        "globs": ".github/workflows/*.yml",
         "remediation": "Declare top-level `permissions: {}` and grant minimal job-level scopes (`contents: read`) (§3.6).",
     },
+    "SEQ-CORS-001": {
+        "title": "Wildcard CORS Origin Combined With Credentials Enabled",
+        "severity": "P1",
+        "cwe": "CWE-942",
+        "module": "6.4",
+        "controls": "OWASP:A05 | SOC2:CC6.6 | ISO27001:A.8.28",
+        "globs": "*.py, *.js, *.ts",
+        "remediation": "Replace wildcard `*` origin with an explicit static allowlist whenever credentials/cookies are enabled (§6.4, §7.11).",
+    },
+    "SEQ-DOCKER-001": {
+        "title": "Dockerfile Runs as Root or Pipes Remote Script to Shell",
+        "severity": "P1",
+        "cwe": "CWE-250",
+        "module": "8.6",
+        "controls": "CIS-Docker | SOC2:CC6.6 | ISO27001:A.8.20",
+        "globs": "Dockerfile*",
+        "remediation": "Add a dedicated non-root `USER` instruction before `CMD`/`ENTRYPOINT` and verify checksums instead of piping `curl | sh` (§8.6).",
+    },
 }
+
+# Backward-compatible alias used by older scripts/validators
+WORKFLOW_RULE_META = STRUCTURAL_RULE_META
+
+
+def get_all_rule_catalog() -> dict[str, dict[str, Any]]:
+    catalog: dict[str, dict[str, Any]] = {}
+    for r in SCAN_RULES:
+        catalog[r["id"]] = {
+            "id": r["id"],
+            "title": r["title"],
+            "severity": r["severity"],
+            "cwe": r["cwe"],
+            "module": r["module"],
+            "controls": r["controls"],
+            "globs": ", ".join(r["globs"]),
+            "remediation": r["remediation"],
+        }
+    for rid, meta in STRUCTURAL_RULE_META.items():
+        catalog[rid] = {"id": rid, **meta}
+    return catalog
 
 
 def redact_secret(value: str) -> str:
@@ -446,15 +566,78 @@ def extract_prompt(parts: dict[str, str], prompt_letter: str) -> str:
     return m.group(1).strip() if m else ""
 
 
-def _iter_safe_repo_files(root: Path, only_files: list[str] | None = None) -> list[tuple[str, Path]]:
+def load_sequrityignore(root: Path) -> list[str]:
+    """Load glob patterns from <repo>/.sequrityignore if present."""
+    ignore_file = root / ".sequrityignore"
+    if not ignore_file.is_file():
+        return []
+    patterns: list[str] = []
+    try:
+        for raw in ignore_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            patterns.append(line.rstrip("/"))
+    except OSError:
+        return []
+    return patterns
+
+
+def _path_matches_ignore(rel_posix: str, patterns: list[str]) -> bool:
+    if not patterns:
+        return False
+    parts = Path(rel_posix).parts
+    fname = Path(rel_posix).name
+    for pat in patterns:
+        if fnmatch.fnmatch(rel_posix, pat) or fnmatch.fnmatch(fname, pat):
+            return True
+        if rel_posix.startswith(pat + "/") or pat in parts[:-1]:
+            return True
+        if fnmatch.fnmatch(rel_posix, pat + "/*"):
+            return True
+    return False
+
+
+def _is_test_path(rel_posix: str) -> bool:
+    p = Path(rel_posix)
+    if any(part.lower() in TEST_PATH_PARTS for part in p.parts[:-1]):
+        return True
+    name = p.name.lower()
+    return (
+        name.startswith("test_")
+        or name.endswith(("_test.py", "_test.go", "_test.rs"))
+        or ".test." in name
+        or ".spec." in name
+    )
+
+
+def _iter_safe_repo_files(
+    root: Path,
+    only_files: list[str] | None = None,
+    *,
+    ignore_patterns: list[str] | None = None,
+    exclude_tests: bool = False,
+) -> list[tuple[str, Path]]:
     """Yield (rel_posix_path, path) safely without escaping symlinks or scanning sequrity* files."""
+    pats = ignore_patterns or []
     results: list[tuple[str, Path]] = []
+
     if only_files is not None:
         seen: set[str] = set()
         for raw_rel in only_files:
-            rel_clean = raw_rel.strip()
-            while rel_clean.startswith("./"):
-                rel_clean = rel_clean[2:]
+            raw_clean = raw_rel.strip()
+            if not raw_clean:
+                continue
+            cand = Path(raw_clean)
+            if cand.is_absolute():
+                try:
+                    rel_clean = cand.resolve().relative_to(root).as_posix()
+                except Exception:
+                    continue
+            else:
+                rel_clean = raw_clean
+                while rel_clean.startswith("./"):
+                    rel_clean = rel_clean[2:]
             if not rel_clean or rel_clean in seen:
                 continue
             seen.add(rel_clean)
@@ -464,13 +647,18 @@ def _iter_safe_repo_files(root: Path, only_files: list[str] | None = None) -> li
                 continue
             if any(part in SKIP_DIRS for part in Path(rel_clean).parts[:-1]):
                 continue
+            rel_posix = Path(rel_clean).as_posix()
+            if _path_matches_ignore(rel_posix, pats):
+                continue
+            if exclude_tests and _is_test_path(rel_posix):
+                continue
             try:
                 resolved = fpath.resolve()
                 resolved.relative_to(root)
             except Exception:
                 continue
             if fpath.is_file():
-                results.append((Path(rel_clean).as_posix(), fpath))
+                results.append((rel_posix, fpath))
         return sorted(results, key=lambda x: x[0])
 
     for dirpath, dirnames, filenames in os.walk(root):
@@ -480,6 +668,11 @@ def _iter_safe_repo_files(root: Path, only_files: list[str] | None = None) -> li
             if fname in SKIP_FILES or fname.endswith("-sequrity-bundle.md"):
                 continue
             fpath = Path(dirpath) / fname
+            rel_posix = (rel_dir / fname).as_posix() if str(rel_dir) != "." else fname
+            if _path_matches_ignore(rel_posix, pats):
+                continue
+            if exclude_tests and _is_test_path(rel_posix):
+                continue
             try:
                 resolved = fpath.resolve()
                 resolved.relative_to(root)
@@ -487,7 +680,6 @@ def _iter_safe_repo_files(root: Path, only_files: list[str] | None = None) -> li
                 continue
             if not fpath.is_file():
                 continue
-            rel_posix = (rel_dir / fname).as_posix() if str(rel_dir) != "." else fname
             results.append((rel_posix, fpath))
     return results
 
@@ -522,14 +714,15 @@ def scan_repo(
 ) -> dict[str, Any]:
     """Safely profile a repository (or changed-file subset) without following escaping symlinks."""
     root = repo_path.resolve()
+    ignore_patterns = load_sequrityignore(root)
     manifests: list[str] = []
     workflows: list[str] = []
     signal_hits: dict[str, int] = {name: 0 for name, _, _, _ in SIGNAL_SPECS}
     files_scanned = 0
 
-    for rel_str, fpath in _iter_safe_repo_files(root, only_files=only_files):
+    for rel_str, fpath in _iter_safe_repo_files(root, only_files=only_files, ignore_patterns=ignore_patterns):
         fname = fpath.name
-        if fname in MANIFEST_PATTERNS or fname.endswith((".tf", ".graphql", ".graphqls", ".proto", ".csproj", ".sln")):
+        if fname in MANIFEST_PATTERNS or fname.endswith((".tf", ".graphql", ".graphqls", ".proto", ".csproj", ".sln")) or fname.startswith("Dockerfile"):
             manifests.append(rel_str)
         if rel_str.startswith(".github/workflows/") or fname in (".gitlab-ci.yml", "Jenkinsfile"):
             workflows.append(rel_str)
@@ -546,7 +739,7 @@ def scan_repo(
     active_mods: set[str] = {"3.2"} if only_files is not None else {"3.1", "3.2", "3.7"}
     if workflows:
         active_mods.add("3.6")
-    if any(m.endswith(("Dockerfile", "docker-compose.yml", "docker-compose.yaml")) for m in manifests):
+    if any(Path(m).name.startswith("Dockerfile") or m.endswith(("docker-compose.yml", "docker-compose.yaml")) for m in manifests):
         active_mods.add("8.6")
     if any(m.endswith("AndroidManifest.xml") for m in manifests):
         active_mods.update(["7.9", "7.15"])
@@ -617,35 +810,34 @@ def _line_is_suppressed(line: str, rule_id: str) -> bool:
     return rule_id in ignored
 
 
+def _make_finding(rule_id: str, meta: dict[str, str], rel_posix: str, lineno: int, snippet: str) -> dict[str, Any]:
+    return {
+        "rule_id": rule_id,
+        "file": rel_posix,
+        "line": lineno,
+        "severity": meta["severity"],
+        "cwe": meta["cwe"],
+        "module": meta["module"],
+        "controls": meta["controls"],
+        "title": meta["title"],
+        "snippet": snippet,
+        "remediation": meta["remediation"],
+    }
+
+
 def _scan_workflow_file(rel_posix: str, lines: list[str]) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     full_text = "\n".join(lines)
 
-    # SEQ-CI-004: missing top-level permissions:
     if not re.search(r"^permissions\s*:", full_text, re.M):
         if not any(_line_is_suppressed(l, "SEQ-CI-004") for l in lines[:10]):
-            meta = WORKFLOW_RULE_META["SEQ-CI-004"]
-            findings.append({
-                "rule_id": "SEQ-CI-004", "file": rel_posix, "line": 1, "severity": meta["severity"],
-                "cwe": meta["cwe"], "module": meta["module"], "controls": meta["controls"],
-                "title": meta["title"], "snippet": lines[0].strip()[:120] if lines else "",
-                "remediation": meta["remediation"],
-            })
+            findings.append(_make_finding("SEQ-CI-004", STRUCTURAL_RULE_META["SEQ-CI-004"], rel_posix, 1, lines[0].strip()[:120] if lines else ""))
 
-    # SEQ-CI-001: pull_request_target + PR head checkout
-    has_prt = bool(re.search(r"\bpull_request_target\b", full_text))
-    if has_prt:
+    if re.search(r"\bpull_request_target\b", full_text):
         for i, line in enumerate(lines, 1):
             if "github.event.pull_request.head" in line and not _line_is_suppressed(line, "SEQ-CI-001"):
-                meta = WORKFLOW_RULE_META["SEQ-CI-001"]
-                findings.append({
-                    "rule_id": "SEQ-CI-001", "file": rel_posix, "line": i, "severity": meta["severity"],
-                    "cwe": meta["cwe"], "module": meta["module"], "controls": meta["controls"],
-                    "title": meta["title"], "snippet": line.strip()[:120],
-                    "remediation": meta["remediation"],
-                })
+                findings.append(_make_finding("SEQ-CI-001", STRUCTURAL_RULE_META["SEQ-CI-001"], rel_posix, i, line.strip()[:120]))
 
-    # SEQ-CI-002 (unpinned uses) & SEQ-CI-003 (untrusted event interpolation in run:)
     in_run = False
     run_indent = 0
     untrusted_expr = re.compile(
@@ -661,13 +853,7 @@ def _scan_workflow_file(rel_posix: str, lines: list[str]) -> list[dict[str, Any]
             ref = m_uses.group(1).strip("'\"")
             if not ref.startswith("./") and not ref.startswith("docker://") and not re.search(r"@[0-9a-f]{40}$", ref):
                 if not _line_is_suppressed(line, "SEQ-CI-002"):
-                    meta = WORKFLOW_RULE_META["SEQ-CI-002"]
-                    findings.append({
-                        "rule_id": "SEQ-CI-002", "file": rel_posix, "line": i, "severity": meta["severity"],
-                        "cwe": meta["cwe"], "module": meta["module"], "controls": meta["controls"],
-                        "title": meta["title"], "snippet": f"uses: {ref}",
-                        "remediation": meta["remediation"],
-                    })
+                    findings.append(_make_finding("SEQ-CI-002", STRUCTURAL_RULE_META["SEQ-CI-002"], rel_posix, i, f"uses: {ref}"))
 
         indent = len(line) - len(line.lstrip())
         if re.match(r"^\s*-?\s*run:\s*", line):
@@ -677,34 +863,109 @@ def _scan_workflow_file(rel_posix: str, lines: list[str]) -> list[dict[str, Any]
             in_run = False
 
         if in_run and untrusted_expr.search(line) and not _line_is_suppressed(line, "SEQ-CI-003"):
-            meta = WORKFLOW_RULE_META["SEQ-CI-003"]
-            findings.append({
-                "rule_id": "SEQ-CI-003", "file": rel_posix, "line": i, "severity": meta["severity"],
-                "cwe": meta["cwe"], "module": meta["module"], "controls": meta["controls"],
-                "title": meta["title"], "snippet": stripped[:120],
-                "remediation": meta["remediation"],
-            })
+            findings.append(_make_finding("SEQ-CI-003", STRUCTURAL_RULE_META["SEQ-CI-003"], rel_posix, i, stripped[:120]))
 
     return findings
 
 
-def run_static_scan(repo_path: Path, *, only_files: list[str] | None = None) -> dict[str, Any]:
+def _scan_cors_file(rel_posix: str, lines: list[str]) -> list[dict[str, Any]]:
+    """Detect wildcard CORS combined with credentials across single- or multi-line middleware configs."""
+    findings: list[dict[str, Any]] = []
+    win_size = 8
+    wild_pat = re.compile(r"""(?:allow_origins\s*=\s*\[\s*["']\*["']\s*\]|origin\s*:\s*["']\*["']|Access-Control-Allow-Origin['":\s]+\*)""")
+    cred_pat = re.compile(r"""(?:allow_credentials\s*=\s*True|credentials\s*:\s*true|Access-Control-Allow-Credentials['":\s]+true)""")
+
+    reported_until = -1
+    for i, line in enumerate(lines):
+        if i <= reported_until:
+            continue
+        if wild_pat.search(line):
+            lo = max(0, i - win_size)
+            hi = min(len(lines), i + win_size + 1)
+            window = lines[lo:hi]
+            if any(cred_pat.search(wl) for wl in window) and not any(_line_is_suppressed(wl, "SEQ-CORS-001") for wl in window):
+                findings.append(_make_finding("SEQ-CORS-001", STRUCTURAL_RULE_META["SEQ-CORS-001"], rel_posix, i + 1, line.strip()[:120]))
+                reported_until = hi
+    return findings
+
+
+def _scan_dockerfile(rel_posix: str, lines: list[str]) -> list[dict[str, Any]]:
+    """Detect pipe-to-shell remote execution and missing non-root USER in final Dockerfile stage."""
+    findings: list[dict[str, Any]] = []
+    pipe_rx = re.compile(r"\b(?:curl|wget)\b[^|;\n]{1,200}\|\s*(?:sh|bash|zsh)\b")
+    last_from_line = 0
+    final_stage_user: tuple[int, str] | None = None
+
+    for i, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            continue
+        if pipe_rx.search(line) and not _line_is_suppressed(line, "SEQ-DOCKER-001"):
+            findings.append(_make_finding("SEQ-DOCKER-001", STRUCTURAL_RULE_META["SEQ-DOCKER-001"], rel_posix, i, stripped[:120]))
+        if re.match(r"^FROM\s+", stripped, re.I):
+            last_from_line = i
+            final_stage_user = None
+        m_u = re.match(r"^USER\s+(\S+)", stripped, re.I)
+        if m_u:
+            final_stage_user = (i, m_u.group(1).split(":")[0].lower())
+
+    if last_from_line > 0:
+        if final_stage_user is None or final_stage_user[1] in ("root", "0"):
+            check_line = final_stage_user[0] if final_stage_user else last_from_line
+            if not _line_is_suppressed(lines[check_line - 1], "SEQ-DOCKER-001"):
+                detail = "final stage sets USER root" if final_stage_user else "final stage missing non-root USER"
+                findings.append(_make_finding("SEQ-DOCKER-001", STRUCTURAL_RULE_META["SEQ-DOCKER-001"], rel_posix, check_line, detail))
+
+    return findings
+
+
+def run_static_scan(
+    repo_path: Path,
+    *,
+    only_files: list[str] | None = None,
+    exclude_tests: bool = False,
+    ignore_rules: set[str] | None = None,
+    only_rules: set[str] | None = None,
+) -> dict[str, Any]:
     """Run deterministic, ReDoS-safe, secret-redacting static security pre-scan."""
     root = repo_path.resolve()
+    ignore_patterns = load_sequrityignore(root)
+    ign_r = {r.upper() for r in (ignore_rules or set())}
+    only_r = {r.upper() for r in (only_rules or set())}
+
+    def rule_enabled(rid: str) -> bool:
+        if only_r and rid not in only_r:
+            return False
+        return rid not in ign_r
+
     findings: list[dict[str, Any]] = []
     files_scanned = 0
 
-    for rel_posix, fpath in _iter_safe_repo_files(root, only_files=only_files):
+    for rel_posix, fpath in _iter_safe_repo_files(
+        root,
+        only_files=only_files,
+        ignore_patterns=ignore_patterns,
+        exclude_tests=exclude_tests,
+    ):
         content = _read_safe_text(fpath)
         if content is None:
             continue
         files_scanned += 1
         lines = content.splitlines()
+        fname = fpath.name
 
         if rel_posix.startswith(".github/workflows/") and rel_posix.endswith((".yml", ".yaml")):
-            findings.extend(_scan_workflow_file(rel_posix, lines))
+            for f in _scan_workflow_file(rel_posix, lines):
+                if rule_enabled(f["rule_id"]):
+                    findings.append(f)
 
-        applicable = [r for r in SCAN_RULES if _file_matches_globs(rel_posix, r["globs"])]
+        if fname.endswith((".py", ".js", ".ts", ".mjs", ".cjs")) and rule_enabled("SEQ-CORS-001"):
+            findings.extend(_scan_cors_file(rel_posix, lines))
+
+        if (fname == "Dockerfile" or fname.startswith("Dockerfile.") or fname.endswith(".Dockerfile")) and rule_enabled("SEQ-DOCKER-001"):
+            findings.extend(_scan_dockerfile(rel_posix, lines))
+
+        applicable = [r for r in SCAN_RULES if rule_enabled(r["id"]) and _file_matches_globs(rel_posix, r["globs"])]
         for rule in applicable:
             rx: re.Pattern[str] = rule["regex"]
             for lineno, line in enumerate(lines, 1):
@@ -713,22 +974,8 @@ def run_static_scan(repo_path: Path, *, only_files: list[str] | None = None) -> 
                     continue
                 if _line_is_suppressed(line, rule["id"]):
                     continue
-                if rule["redact"]:
-                    snippet = f"matched={redact_secret(m.group(0))}"
-                else:
-                    snippet = line.strip()[:120]
-                findings.append({
-                    "rule_id": rule["id"],
-                    "file": rel_posix,
-                    "line": lineno,
-                    "severity": rule["severity"],
-                    "cwe": rule["cwe"],
-                    "module": rule["module"],
-                    "controls": rule["controls"],
-                    "title": rule["title"],
-                    "snippet": snippet,
-                    "remediation": rule["remediation"],
-                })
+                snippet = f"matched={redact_secret(m.group(0))}" if rule["redact"] else line.strip()[:120]
+                findings.append(_make_finding(rule["id"], rule, rel_posix, lineno, snippet))
 
     findings.sort(key=lambda f: (SEV_RANK.get(f["severity"], 9), f["file"], f["line"], f["rule_id"]))
     by_sev = {s: sum(1 for f in findings if f["severity"] == s) for s in ("P0", "P1", "P2", "P3")}
@@ -745,28 +992,16 @@ def run_static_scan(repo_path: Path, *, only_files: list[str] | None = None) -> 
 def findings_to_sarif(scan_result: dict[str, Any]) -> dict[str, Any]:
     """Emit spec-compliant SARIF 2.1.0 JSON compatible with GitHub Code Scanning."""
     rules_map: dict[str, dict[str, Any]] = {}
-    for r in SCAN_RULES:
-        rules_map[r["id"]] = {
-            "id": r["id"],
-            "name": r["id"].replace("-", ""),
+    for rid, r in get_all_rule_catalog().items():
+        rules_map[rid] = {
+            "id": rid,
+            "name": rid.replace("-", ""),
             "shortDescription": {"text": r["title"]},
             "fullDescription": {"text": f"{r['title']} — {r['remediation']}"},
             "help": {"text": r["remediation"]},
             "properties": {
-                "security-severity": "9.5" if r["severity"] == "P0" else ("7.5" if r["severity"] == "P1" else "5.0"),
+                "security-severity": "9.5" if r["severity"] == "P0" else ("7.5" if r["severity"] == "P1" else "4.5"),
                 "tags": ["security", r["cwe"], f"sequrity-section-{r['module']}"],
-            },
-        }
-    for rid, meta in WORKFLOW_RULE_META.items():
-        rules_map[rid] = {
-            "id": rid,
-            "name": rid.replace("-", ""),
-            "shortDescription": {"text": meta["title"]},
-            "fullDescription": {"text": f"{meta['title']} — {meta['remediation']}"},
-            "help": {"text": meta["remediation"]},
-            "properties": {
-                "security-severity": "9.5" if meta["severity"] == "P0" else ("7.5" if meta["severity"] == "P1" else "4.5"),
-                "tags": ["security", meta["cwe"], f"sequrity-section-{meta['module']}"],
             },
         }
 
@@ -814,13 +1049,22 @@ def findings_to_sarif(scan_result: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def format_scan_markdown(scan_result: dict[str, Any]) -> str:
+def format_scan_markdown(scan_result: dict[str, Any], *, fail_on: str | None = None) -> str:
+    verdict = "PASS"
+    if fail_on and any(SEV_RANK.get(f["severity"], 9) <= SEV_RANK[fail_on] for f in scan_result["findings"]):
+        verdict = "BLOCK_MERGE"
     if not scan_result["findings"]:
-        return "## Deterministic Pre-Scan Leads\n\n> Zero high-confidence P0–P2 static leads detected across scanned files. Proceed with manual/LLM authZ, tenant-isolation, and business-logic review."
+        return (
+            f"## `sequrity` Static Pre-Scan — `{verdict}`\n\n"
+            f"> Zero high-confidence P0–P2 static leads detected across `{scan_result['files_scanned']}` scanned file(s). "
+            f"Proceed with manual/LLM authZ, tenant-isolation, and business-logic review."
+        )
     rows = [
-        "## Deterministic Pre-Scan Leads (Verify via §2.3 7-Question Gate)",
+        f"## `sequrity` Static Pre-Scan — `{verdict}`",
         "",
-        f"> **{scan_result['total_findings']}** deterministic static lead(s) across `{scan_result['files_scanned']}` files (`P0={scan_result['by_severity']['P0']}`, `P1={scan_result['by_severity']['P1']}`, `P2={scan_result['by_severity']['P2']}`). All secret values are pre-redacted.",
+        f"> **{scan_result['total_findings']}** deterministic static lead(s) across `{scan_result['files_scanned']}` files "
+        f"(`P0={scan_result['by_severity']['P0']}`, `P1={scan_result['by_severity']['P1']}`, `P2={scan_result['by_severity']['P2']}`). "
+        f"Verify via `§2.3` 7-Question Gate. All secret values are pre-redacted.",
         "",
         "| Sev | Rule | Location | Module | CWE | Summary / Redacted Evidence |",
         "|---|---|---|---|---|---|",
@@ -853,7 +1097,6 @@ def resolve_git_changed_files(repo: Path, base: str | None, head: str | None, st
         )
         if r.returncode == 0:
             return [l.strip() for l in r.stdout.splitlines() if l.strip()]
-        # Fallback to two-dot diff (e.g., shallow clone or HEAD~1)
         r2 = subprocess.run(
             ["git", "-C", str(repo), "diff", "--name-only", "--diff-filter=ACMR", b, head_ref],
             capture_output=True,
@@ -1082,11 +1325,19 @@ def cmd_scan(args: argparse.Namespace) -> int:
     elif args.changed_only or args.staged:
         only_files = resolve_git_changed_files(repo, args.base, args.head, args.staged)
 
-    result = run_static_scan(repo, only_files=only_files)
+    result = run_static_scan(
+        repo,
+        only_files=only_files,
+        exclude_tests=args.exclude_tests,
+        ignore_rules=set(_parse_csv_arg(args.ignore_rules)),
+        only_rules=set(_parse_csv_arg(args.only_rules)),
+    )
     if args.format == "sarif":
         payload = json.dumps(findings_to_sarif(result), indent=2) + "\n"
     elif args.format == "json":
         payload = json.dumps(result, indent=2) + "\n"
+    elif args.format == "markdown":
+        payload = format_scan_markdown(result, fail_on=args.fail_on) + "\n"
     else:
         lines = [
             f"sequrity scan: {result['target_name']} | files={result['files_scanned']} | "
@@ -1107,28 +1358,130 @@ def cmd_scan(args: argparse.Namespace) -> int:
     else:
         sys.stdout.write(payload)
 
-    if args.fail_on:
+    if args.fail_on and args.fail_on != "none":
         thresh = SEV_RANK[args.fail_on]
         if any(SEV_RANK.get(f["severity"], 9) <= thresh for f in result["findings"]):
             return 1
     return 0
 
 
+def cmd_explain(args: argparse.Namespace) -> int:
+    catalog = get_all_rule_catalog()
+    if args.list or not args.rule_id:
+        print(f"=== sequrity Static Pre-Scanner Rules ({len(catalog)}) ===")
+        for rid, meta in sorted(catalog.items(), key=lambda kv: (SEV_RANK.get(kv[1]["severity"], 9), kv[0])):
+            print(f"  {rid:<15} [{meta['severity']}] §{meta['module']:<5} {meta['cwe']:<9} {meta['title']}")
+        return 0
+
+    rid = args.rule_id.strip().upper()
+    if rid not in catalog:
+        print(f"ERROR: unknown rule ID '{args.rule_id}'. Run `sequrity_cli.py explain --list`.", file=sys.stderr)
+        return 2
+    meta = catalog[rid]
+    print(f"Rule:        {rid} [{meta['severity']}]")
+    print(f"Title:       {meta['title']}")
+    print(f"CWE:         {meta['cwe']}")
+    print(f"Playbook:    sequrity.md §{meta['module']}")
+    print(f"Controls:    {meta['controls']}")
+    print(f"Targets:     {meta['globs']}")
+    print(f"Remediation: {meta['remediation']}")
+    print(f"Suppress:    add `# sequrity-ignore: {rid}` (or `// sequrity-ignore: {rid}`) inline")
+
+    if args.with_module:
+        playbook = _require_playbook(args.playbook)
+        _, modules = parse_playbook_sections(playbook)
+        mod_body = modules.get(meta["module"])
+        if mod_body:
+            print("\n---\n")
+            print(mod_body)
+    return 0
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    repo = _require_repo(args.repo).resolve()
+    profile = scan_repo(repo, org_tier=args.org_tier, jurisdictions=_parse_csv_arg(args.jurisdictions))
+
+    ignore_path = repo / ".sequrityignore"
+    starter_ignore = (
+        "# Paths excluded from `sequrity_cli.py scan` and `profile`\n"
+        "# Generated by sequrity_cli.py init\n"
+        "*.min.js\n"
+        "*.map\n"
+        "fixtures/\n"
+        "testdata/\n"
+    )
+    created_ignore = False
+    if not ignore_path.exists() or args.force:
+        ignore_path.write_text(starter_ignore, encoding="utf-8")
+        created_ignore = True
+
+    jur_line = f"          jurisdictions: {args.jurisdictions}\n" if args.jurisdictions else ""
+    summary = (
+        f"# sequrity init — {profile['target_name']} (org_tier={args.org_tier})\n"
+        f"# Detected signals: {', '.join(profile['signals'].keys()) or 'baseline'}\n"
+        f"# Routed modules ({len(profile['all_modules'])}): {', '.join(profile['all_modules'])}\n"
+        f"# Compliance ({len(profile['compliance_candidates'])}): {', '.join(profile['compliance_candidates'])}\n"
+        f"# .sequrityignore: {'wrote starter file' if created_ignore else 'preserved existing file (use --force to overwrite)'}\n\n"
+        "## 1) Drop-in GitHub Actions PR Gate (.github/workflows/sequrity.yml)\n"
+        "```yaml\n"
+        "name: Sequrity PR Gate\n"
+        "on:\n"
+        "  pull_request:\n"
+        "permissions: {}\n"
+        "jobs:\n"
+        "  sequrity:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    permissions:\n"
+        "      contents: read\n"
+        "      security-events: write\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1\n"
+        "        with:\n"
+        "          fetch-depth: 0\n"
+        "          persist-credentials: false\n"
+        "      - uses: smolboon/sequrity@main   # pin to 40-char release SHA in prod\n"
+        "        with:\n"
+        "          mode: pr-gate\n"
+        f"          org-tier: {args.org_tier}\n"
+        f"{jur_line}"
+        "          fail-on: P1\n"
+        "          sarif-file: sequrity.sarif\n"
+        "```\n\n"
+        "## 2) Drop-in Local Pre-Commit Hook (.pre-commit-config.yaml)\n"
+        "```yaml\n"
+        "repos:\n"
+        "  - repo: https://github.com/smolboon/sequrity\n"
+        "    rev: v1.3.0\n"
+        "    hooks:\n"
+        "      - id: sequrity-scan\n"
+        "```\n"
+    )
+    sys.stdout.write(summary)
+    return 0
+
+
 def cmd_slice(args: argparse.Namespace) -> int:
     playbook = _require_playbook(args.playbook)
     parts, modules = parse_playbook_sections(playbook)
+    catalog = get_all_rule_catalog()
     selected: list[str] = []
     missing: list[str] = []
     for raw_id in args.ids:
         cid = raw_id.strip().lstrip("§").replace("Part ", "")
-        if cid in modules:
+        upper_id = cid.upper()
+        if upper_id in catalog:
+            meta = catalog[upper_id]
+            header = f"> Rule `{upper_id}` [{meta['severity']}] ({meta['cwe']}) -> `sequrity.md §{meta['module']}`: {meta['remediation']}"
+            mod_body = modules.get(meta["module"], "")
+            selected.append(f"{header}\n\n{mod_body}".strip())
+        elif cid in modules:
             selected.append(modules[cid])
         elif cid in parts:
             selected.append(parts[cid])
         else:
             missing.append(raw_id)
     if missing:
-        print(f"ERROR: unknown Part/module ID(s): {', '.join(missing)}", file=sys.stderr)
+        print(f"ERROR: unknown Part/module/rule ID(s): {', '.join(missing)}", file=sys.stderr)
         return 2
     out = "\n\n---\n\n".join(selected) + "\n"
     sys.stdout.write(out)
@@ -1231,10 +1584,13 @@ def build_parser() -> argparse.ArgumentParser:
     _add_routing_flags(sp_pr)
     sp_pr.set_defaults(func=cmd_pr_bundle)
 
-    sp_sc = sub.add_parser("scan", help="Run fast deterministic local security pre-scan (text/JSON/SARIF 2.1.0)")
+    sp_sc = sub.add_parser("scan", help="Run fast deterministic local security pre-scan (text/JSON/Markdown/SARIF 2.1.0)")
     sp_sc.add_argument("repo", nargs="?", default=".")
-    sp_sc.add_argument("--format", choices=["text", "json", "sarif"], default="text")
-    sp_sc.add_argument("--fail-on", choices=["P0", "P1", "P2", "P3"], help="Exit rc=1 if any finding is at or above severity")
+    sp_sc.add_argument("--format", choices=["text", "json", "markdown", "sarif"], default="text")
+    sp_sc.add_argument("--fail-on", choices=["P0", "P1", "P2", "P3", "none"], help="Exit rc=1 if any finding is at or above severity")
+    sp_sc.add_argument("--exclude-tests", action="store_true", help="Skip standard test and fixture paths")
+    sp_sc.add_argument("--ignore-rules", help="Comma-separated rule IDs to skip (e.g., SEQ-CI-004,SEQ-IAC-002)")
+    sp_sc.add_argument("--only-rules", help="Comma-separated rule IDs to run exclusively")
     sp_sc.add_argument("--changed-only", action="store_true", help="Scan only git-changed files vs --base")
     sp_sc.add_argument("--staged", action="store_true", help="Scan only staged git files")
     sp_sc.add_argument("--base", help="Git base ref when --changed-only is set")
@@ -1243,7 +1599,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp_sc.add_argument("--out", "-o", help="Write report to file instead of stdout")
     sp_sc.set_defaults(func=cmd_scan)
 
-    sp_sl = sub.add_parser("slice", help="Slice exact Part(s) (e.g., 6, 7, 9A) or module(s) (e.g., 2.7, 7.14, 9B.1)")
+    sp_ex = sub.add_parser("explain", help="Explain a SEQ-* rule ID (or --list all rules) and link its sequrity.md section")
+    sp_ex.add_argument("rule_id", nargs="?", help="Rule ID such as SEQ-BAAS-001 or SEQ-AI-001")
+    sp_ex.add_argument("--list", action="store_true", help="List all deterministic pre-scanner rules")
+    sp_ex.add_argument("--with-module", action="store_true", help="Also print the mapped sequrity.md §X.Y section")
+    sp_ex.add_argument("--playbook", default=argparse.SUPPRESS, help="Path to sequrity.md")
+    sp_ex.set_defaults(func=cmd_explain)
+
+    sp_in = sub.add_parser("init", help="Scaffold .sequrityignore and print tailored CI and pre-commit starter configs")
+    sp_in.add_argument("repo", nargs="?", default=".")
+    sp_in.add_argument("--org-tier", choices=["startup", "enterprise", "regulated"], default="startup")
+    sp_in.add_argument("--jurisdictions", help="Comma-separated geo codes (EU,UK,US-CA,IN,...)")
+    sp_in.add_argument("--force", action="store_true", help="Overwrite an existing .sequrityignore")
+    sp_in.set_defaults(func=cmd_init)
+
+    sp_sl = sub.add_parser("slice", help="Slice exact Part(s), module(s), or SEQ-* rule remediation section(s)")
     sp_sl.add_argument("ids", nargs="+")
     sp_sl.add_argument("--playbook", default=argparse.SUPPRESS, help="Path to sequrity.md")
     sp_sl.set_defaults(func=cmd_slice)

@@ -1,0 +1,215 @@
+name: "Sequrity — Repo-Adaptive Security & Compliance Gate"
+description: "Zero-dependency deterministic security pre-scanner (25 ReDoS-safe rules, redacted SARIF 2.1.0) and tailored LLM audit/PR bundle generator."
+branding:
+  icon: "shield"
+  color: "green"
+
+inputs:
+  mode:
+    description: "Execution mode: scan (SARIF + gating), pr-gate (diff-scoped scan + PR bundle), or bundle (full repo scan + tailored bundle)"
+    required: false
+    default: "scan"
+  path:
+    description: "Repository directory to scan or bundle"
+    required: false
+    default: "."
+  fail-on:
+    description: "Fail the workflow if findings meet or exceed severity: P0, P1, P2, P3, or none"
+    required: false
+    default: "P1"
+  changed-only:
+    description: "Scan only git-changed files (automatically enabled when mode=pr-gate)"
+    required: false
+    default: "false"
+  base-ref:
+    description: "Git base ref for changed-only / pr-gate diff (defaults to origin/<base_ref> on PRs or HEAD~1)"
+    required: false
+    default: ""
+  org-tier:
+    description: "Organization compliance tier for bundles: startup, enterprise, or regulated"
+    required: false
+    default: "startup"
+  jurisdictions:
+    description: "Optional comma-separated jurisdiction codes (EU,UK,US-CA,US-FED,US-DOD,IN,BR,VN,SA,AE,AU,NZ)"
+    required: false
+    default: ""
+  exclude-tests:
+    description: "Skip standard test and fixture paths during static pre-scan (true/false)"
+    required: false
+    default: "false"
+  ignore-rules:
+    description: "Optional comma-separated rule IDs to ignore (e.g., SEQ-CI-004,SEQ-IAC-002)"
+    required: false
+    default: ""
+  sarif-file:
+    description: "Path to write SARIF 2.1.0 output (empty string disables SARIF file output)"
+    required: false
+    default: "sequrity.sarif"
+  bundle-file:
+    description: "Path to write tailored Markdown bundle when mode is pr-gate or bundle"
+    required: false
+    default: "sequrity-bundle.md"
+  write-summary:
+    description: "Append Markdown scan summary to GITHUB_STEP_SUMMARY (true/false)"
+    required: false
+    default: "true"
+
+outputs:
+  findings-count:
+    description: "Total deterministic pre-scan findings"
+    value: ${{ steps.run-sequrity.outputs.findings-count }}
+  p0-count:
+    description: "Number of P0 Critical findings"
+    value: ${{ steps.run-sequrity.outputs.p0-count }}
+  p1-count:
+    description: "Number of P1 High findings"
+    value: ${{ steps.run-sequrity.outputs.p1-count }}
+  p2-count:
+    description: "Number of P2 Medium findings"
+    value: ${{ steps.run-sequrity.outputs.p2-count }}
+  sarif-file:
+    description: "Path to generated SARIF 2.1.0 file (if written)"
+    value: ${{ steps.run-sequrity.outputs.sarif-file }}
+  bundle-file:
+    description: "Path to generated tailored Markdown bundle (if written)"
+    value: ${{ steps.run-sequrity.outputs.bundle-file }}
+  verdict:
+    description: "Deterministic gate verdict: PASS or BLOCK"
+    value: ${{ steps.run-sequrity.outputs.verdict }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run sequrity CLI
+      id: run-sequrity
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        GH_BASE_REF: ${{ github.base_ref }}
+        INPUT_MODE: ${{ inputs.mode }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_CHANGED_ONLY: ${{ inputs.changed-only }}
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+        INPUT_ORG_TIER: ${{ inputs.org-tier }}
+        INPUT_JURISDICTIONS: ${{ inputs.jurisdictions }}
+        INPUT_EXCLUDE_TESTS: ${{ inputs.exclude-tests }}
+        INPUT_IGNORE_RULES: ${{ inputs.ignore-rules }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_BUNDLE_FILE: ${{ inputs.bundle-file }}
+        INPUT_WRITE_SUMMARY: ${{ inputs.write-summary }}
+      run: |
+        python3 - <<'PY'
+        import json, os, subprocess, sys
+        from pathlib import Path
+
+        action_path = Path(os.environ["ACTION_PATH"])
+        cli = str(action_path / "scripts" / "sequrity_cli.py")
+        playbook = str(action_path / "sequrity.md")
+
+        mode = (os.environ.get("INPUT_MODE") or "scan").strip().lower()
+        target = (os.environ.get("INPUT_PATH") or ".").strip()
+        fail_on = (os.environ.get("INPUT_FAIL_ON") or "P1").strip()
+        changed_only = (os.environ.get("INPUT_CHANGED_ONLY") or "false").strip().lower() == "true"
+        base_ref = (os.environ.get("INPUT_BASE_REF") or "").strip()
+        if not base_ref and os.environ.get("GH_BASE_REF"):
+            base_ref = f"origin/{os.environ['GH_BASE_REF'].strip()}"
+        org_tier = (os.environ.get("INPUT_ORG_TIER") or "startup").strip()
+        jurisdictions = (os.environ.get("INPUT_JURISDICTIONS") or "").strip()
+        exclude_tests = (os.environ.get("INPUT_EXCLUDE_TESTS") or "false").strip().lower() == "true"
+        ignore_rules = (os.environ.get("INPUT_IGNORE_RULES") or "").strip()
+        sarif_file = (os.environ.get("INPUT_SARIF_FILE") or "").strip()
+        bundle_file = (os.environ.get("INPUT_BUNDLE_FILE") or "").strip()
+        write_summary = (os.environ.get("INPUT_WRITE_SUMMARY") or "true").strip().lower() == "true"
+
+        scan_flags = []
+        if changed_only or mode == "pr-gate":
+            scan_flags.append("--changed-only")
+            if base_ref:
+                scan_flags.extend(["--base", base_ref])
+        if exclude_tests:
+            scan_flags.append("--exclude-tests")
+        if ignore_rules:
+            scan_flags.extend(["--ignore-rules", ignore_rules])
+
+        # 1. Run JSON scan to capture structured counts & evaluate gate
+        r_json = subprocess.run(
+            [sys.executable, cli, "scan", target, "--format", "json", *scan_flags],
+            capture_output=True,
+            text=True,
+        )
+        if r_json.returncode != 0:
+            sys.stderr.write(r_json.stderr)
+            raise SystemExit(r_json.returncode)
+        data = json.loads(r_json.stdout)
+        total = int(data["total_findings"])
+        p0 = int(data["by_severity"]["P0"])
+        p1 = int(data["by_severity"]["P1"])
+        p2 = int(data["by_severity"]["P2"])
+        print(f"sequrity action ({mode}): files={data['files_scanned']} findings={total} (P0={p0}, P1={p1}, P2={p2})")
+
+        # 2. Emit SARIF 2.1.0 if requested
+        written_sarif = ""
+        if sarif_file:
+            r_sarif = subprocess.run(
+                [sys.executable, cli, "scan", target, "--format", "sarif", "-o", sarif_file, *scan_flags],
+                capture_output=True,
+                text=True,
+            )
+            if r_sarif.returncode != 0:
+                sys.stderr.write(r_sarif.stderr)
+                raise SystemExit(r_sarif.returncode)
+            written_sarif = sarif_file
+
+        # 3. Emit tailored Markdown bundle when mode is pr-gate or bundle
+        written_bundle = ""
+        if mode in ("pr-gate", "bundle") and bundle_file:
+            sub = "pr-bundle" if mode == "pr-gate" else "bundle"
+            b_cmd = [
+                sys.executable, cli, sub, target,
+                "--playbook", playbook,
+                "--org-tier", org_tier,
+                "--include-scan",
+                "-o", bundle_file,
+            ]
+            if mode == "pr-gate" and base_ref:
+                b_cmd.extend(["--base", base_ref])
+            if jurisdictions:
+                b_cmd.extend(["--jurisdictions", jurisdictions])
+            r_bun = subprocess.run(b_cmd, capture_output=True, text=True)
+            sys.stderr.write(r_bun.stderr)
+            if r_bun.returncode != 0:
+                raise SystemExit(r_bun.returncode)
+            written_bundle = bundle_file
+
+        # 4. Append Markdown summary to GITHUB_STEP_SUMMARY
+        if write_summary and os.environ.get("GITHUB_STEP_SUMMARY"):
+            md_cmd = [sys.executable, cli, "scan", target, "--format", "markdown", *scan_flags]
+            if fail_on and fail_on != "none":
+                md_cmd.extend(["--fail-on", fail_on])
+            r_md = subprocess.run(md_cmd, capture_output=True, text=True)
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as sf:
+                sf.write(r_md.stdout + "\n")
+
+        # 5. Evaluate verdict & write outputs before failing
+        sev_rank = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+        blocked = False
+        if fail_on in sev_rank:
+            thresh = sev_rank[fail_on]
+            blocked = any(sev_rank.get(f["severity"], 9) <= thresh for f in data["findings"])
+        verdict = "BLOCK" if blocked else "PASS"
+
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as of:
+                of.write(f"findings-count={total}\n")
+                of.write(f"p0-count={p0}\n")
+                of.write(f"p1-count={p1}\n")
+                of.write(f"p2-count={p2}\n")
+                of.write(f"sarif-file={written_sarif}\n")
+                of.write(f"bundle-file={written_bundle}\n")
+                of.write(f"verdict={verdict}\n")
+
+        if blocked:
+            print(f"::error::sequrity gate blocked (fail-on={fail_on}): P0={p0}, P1={p1}, P2={p2}")
+            raise SystemExit(1)
+        PY
