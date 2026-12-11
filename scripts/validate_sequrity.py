@@ -4,9 +4,9 @@
 Verifies:
  1. Balanced code fences and Markdown table column consistency in sequrity.md
  2. 100% valid internal GFM #anchor links (0 broken)
- 3. Exact convergence of H2 & H3 L###-L### slicing coordinates
+ 3. Exact convergence of H2 & H3 L###-L### slicing coordinates (scripts/sync_coordinates.py --check)
  4. Syntax validation of all bash, python, yaml, json, and xml fenced blocks
- 5. Live piped-stdin execution of all standalone `rg` commands (0 rc=2, 0 sequrity.md self-hits)
+ 5. Live piped-stdin execution of all standalone `rg` commands (0 rc=2, 0 sequrity.md self-hits; ripgrep 14 and 15)
  6. Exhaustive verification of the `sequrity_slice` 1-liner extracted from sequrity.md across ALL Parts & H3 modules
  7. §3.2 Secret Regex Suite: compilation, synthetic positive/negative matches, and 20 KB ReDoS latency check (<50ms)
  8. sequrity-lite.md validation (balanced fences, tables, <15K token budget, 0 vendor lock-in pre-Attribution)
@@ -52,6 +52,86 @@ def github_slug(heading_text: str) -> str:
     s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
     s = s.lower()
     return "".join(ch for ch in s if ch.isalnum() or ch in (" ", "-", "_")).replace(" ", "-")
+
+
+COORD_LINE_RE = re.compile(r"\]\(#([^)]+)\)\*{0,2}\s*(?:\|\s*[^|]+\|\s*|—\s*)`L(\d+)–L(\d+)`")
+_GLOB_ARG_RE = re.compile(r"(?:--glob|-g)\s+'([^']*)'|(?:--glob|-g)\s+\"([^\"]*)\"|(?:--glob|-g)\s+(\S+)")
+_NESTED_ALT_RE = re.compile(r"\{[^{}]*\{")
+
+
+def index_headings(lines: list[str]) -> dict[str, int]:
+    """Fence-aware GitHub slug -> 1-indexed heading line. Duplicate slugs get ``-N``."""
+    slug_to_line: dict[str, int] = {}
+    slug_counts: dict[str, int] = {}
+    in_code = False
+    for i, line in enumerate(lines, 1):
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        m = re.match(r"^(#{1,4})\s+(.+?)\s*$", line)
+        if not m:
+            continue
+        base = github_slug(m.group(2))
+        if base in slug_counts:
+            slug_counts[base] += 1
+            slug = f"{base}-{slug_counts[base]}"
+        else:
+            slug_counts[base] = 0
+            slug = base
+        slug_to_line[slug] = i
+    return slug_to_line
+
+
+def stale_coordinate_errors(lines: list[str], slug_to_line: dict[str, int] | None = None) -> tuple[list[str], int]:
+    """Check #3: documented range start equals the heading line, and the end is in-file."""
+    if slug_to_line is None:
+        slug_to_line = index_headings(lines)
+    errors: list[str] = []
+    coord_count = 0
+    in_code = False
+    for i, line in enumerate(lines, 1):
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        m_coord = COORD_LINE_RE.search(line)
+        if not m_coord:
+            continue
+        coord_count += 1
+        slug, doc_start, doc_end = m_coord.group(1), int(m_coord.group(2)), int(m_coord.group(3))
+        actual_start = slug_to_line.get(slug)
+        if actual_start != doc_start or doc_end < doc_start or doc_end > len(lines):
+            errors.append(
+                f"L{i}: stale line coordinate for #{slug}: documented L{doc_start}–L{doc_end}, actual start L{actual_start}"
+            )
+    return errors, coord_count
+
+
+def rg_line_has_nested_alternate(line: str) -> bool:
+    """True when an ``rg`` glob argument itself contains nested ``{...{...}...}``.
+
+    Ripgrep 14 rejects nested alternate groups. Braces in the search pattern
+    (for example ``\\{\\{\\{``) are not globs and are ignored.
+    """
+    if not line.strip().startswith("rg "):
+        return False
+    for match in _GLOB_ARG_RE.finditer(line):
+        glob = next(group for group in match.groups() if group is not None)
+        if _NESTED_ALT_RE.search(glob):
+            return True
+    return False
+
+
+def ripgrep_version() -> str:
+    rg = shutil.which("rg")
+    if not rg:
+        return "not-installed"
+    result = subprocess.run([rg, "--version"], capture_output=True, text=True)
+    line = (result.stdout or result.stderr or "").splitlines()
+    return line[0].strip() if line else "unknown"
 
 
 def load_yaml_obj(code: str) -> tuple[object | None, str | None]:
@@ -347,8 +427,6 @@ def main() -> int:
 
     # 1. Extract code blocks & headings
     blocks: list[tuple[str, int, int, str]] = []
-    slug_to_line: dict[str, int] = {}
-    slug_counts: dict[str, int] = {}
     in_code = False
     lang = ""
     start_l = 0
@@ -366,24 +444,15 @@ def main() -> int:
         if in_code:
             buf.append(line)
             continue
-        m = re.match(r"^(#{1,4})\s+(.+?)\s*$", line)
-        if m:
-            base = github_slug(m.group(2))
-            if base in slug_counts:
-                slug_counts[base] += 1
-                slug = f"{base}-{slug_counts[base]}"
-            else:
-                slug_counts[base] = 0
-                slug = base
-            slug_to_line[slug] = i
 
     if in_code:
         errors.append("Unbalanced fenced code block (odd number of ``` delimiters)")
 
+    slug_to_line = index_headings(lines)
+
     # 2. Validate all internal #anchor links + verify documented start lines in TOC/Slicing Table
     in_code = False
     anchor_count = 0
-    coord_count = 0
     for i, line in enumerate(lines, 1):
         if line.strip().startswith("```"):
             in_code = not in_code
@@ -395,15 +464,19 @@ def main() -> int:
             anchor = m.group(1)
             if anchor not in slug_to_line:
                 errors.append(f"L{i}: broken internal anchor #{anchor}")
-        m_coord = re.search(r"\]\(#([^)]+)\)\*{0,2}\s*(?:\|\s*[^|]+\|\s*|—\s*)`L(\d+)–L(\d+)`", line)
-        if m_coord:
-            coord_count += 1
-            slug, doc_start, doc_end = m_coord.group(1), int(m_coord.group(2)), int(m_coord.group(3))
-            actual_start = slug_to_line.get(slug)
-            if actual_start != doc_start or doc_end < doc_start or doc_end > len(lines):
-                errors.append(
-                    f"L{i}: stale line coordinate for #{slug}: documented L{doc_start}–L{doc_end}, actual start L{actual_start}"
-                )
+    coord_errors, coord_count = stale_coordinate_errors(lines, slug_to_line)
+    errors.extend(coord_errors)
+
+    import sync_coordinates
+
+    _rewritten, coord_drifts, coord_struct, _coord_n = sync_coordinates.rewrite_text(txt, DOC)
+    if coord_struct:
+        errors.extend(f"coordinate sync: {msg}" for msg in coord_struct)
+    elif coord_drifts:
+        errors.append(
+            f"TOC/slicing coordinate drift ({len(coord_drifts)} line(s)); "
+            "run: python3 scripts/sync_coordinates.py --write"
+        )
 
     # 3. Validate Markdown table column counts
     validate_markdown_tables(lines, "sequrity.md", errors)
@@ -450,6 +523,10 @@ def main() -> int:
                 continue
             for offset, cl in enumerate(code.splitlines(), 1):
                 s = cl.strip()
+                if s.startswith("rg ") and rg_line_has_nested_alternate(s):
+                    errors.append(
+                        f"L{sl + offset}: rg glob uses a nested alternate group, which ripgrep 14 rejects: {s[:100]}"
+                    )
                 if s.startswith("rg ") and not s.endswith("\\"):
                     rg_checked += 1
                     r = subprocess.run(
@@ -524,9 +601,11 @@ def main() -> int:
     # 13. Reusable action.yml & .pre-commit-hooks.yaml security & syntax audit
     integrations_checked = verify_action_and_precommit(errors)
 
+    rg_ver = ripgrep_version()
     print(
         f"sequrity QA: {len(lines):,}L | {len(blocks)} blocks | {anchor_count} anchors | "
         f"{coord_count} coords | {sec_refs_checked} §refs | syntax={counts} | rg_live={rg_checked} | "
+        f"rg={rg_ver!r} | "
         f"slices={slices_verified}/{len(parts) + len(modules)} | "
         f"regex={regex_count} ({max_redos_ms:.2f}ms) | scan_rules={scan_rules_count} ({max_scan_ms:.2f}ms) | "
         f"lite={lite_lines}L (~{lite_toks:,} tok) | workflows={wf_count} | integrations={integrations_checked} | errors={len(errors)}"

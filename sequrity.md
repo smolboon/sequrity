@@ -1218,7 +1218,7 @@ _mta-sts IN TXT "v=STSv1; id=20260625"
 ```bash
 rg -n --hidden --glob '!.git/' --glob '!sequrity.md' -g '.github/workflows/*.{yml,yaml}' 'pull_request_target|workflow_run|issue_comment|runs-on:.*self-hosted' .
 rg -n --hidden --glob '!.git/' --glob '!sequrity.md' -g '.github/workflows/*.{yml,yaml}' '\$\{\{\s*github\.(event\.|head_ref)' .
-rg -n --hidden --glob '!.git/' --glob '!sequrity.md' -g '{.github/workflows/*.{yml,yaml},.gitlab-ci.yml,Jenkinsfile}' 'uses:\s*[^#\s]+@(v[0-9]|main|master|latest)\b|curl\s+.*\|\s*(ba)?sh' .
+rg -n --hidden --glob '!.git/' --glob '!sequrity.md' -g '.github/workflows/*.{yml,yaml}' -g '.gitlab-ci.yml' -g 'Jenkinsfile' 'uses:\s*[^#\s]+@(v[0-9]|main|master|latest)\b|curl\s+.*\|\s*(ba)?sh' .
 rg -n --glob '!sequrity.md' -g '*.tf' 'token\.actions\.githubusercontent\.com:sub|backend\s+"s3"' .
 ```
 
@@ -2606,7 +2606,7 @@ reset_link = f"{CANONICAL_BASE_URL}/auth/reset#token={raw_token}"
 
 **Auto-Trigger Signals**
 ```bash
-rg -n --hidden --glob '!.git/' --glob '!sequrity.md' -g '{.github/workflows/*.{yml,yaml},.gitlab-ci.yml,Jenkinsfile}' '(semgrep|bandit|gosec|trivy|checkov|codeql)' .
+rg -n --hidden --glob '!.git/' --glob '!sequrity.md' -g '.github/workflows/*.{yml,yaml}' -g '.gitlab-ci.yml' -g 'Jenkinsfile' '(semgrep|bandit|gosec|trivy|checkov|codeql)' .
 ```
 
 **Root-Cause Failure Modes**
