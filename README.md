@@ -27,7 +27,7 @@ Shipping secure, compliant software today breaks down along five predictable fau
 - **Zero-False-Positive Verification & Class-Level Fixes:** Enforces a **5-Minute STRIDE-Light Threat Model Card** (`§2.1`), **7-Question Verification Gate** (`§2.3`), and **11 Battle-Tested False-Positive Traps** (`§2.4`) before applying **5-Wave class-level remediations** (`§2.7`) locked down with automated regression tests.
 - **Deterministic Zero-Dependency Pre-Scanner (`25` Rules), GitHub Action & Pre-Commit Hooks:** [`scripts/sequrity_cli.py scan`](./scripts/sequrity_cli.py) (Python 3.10+ stdlib only, `25` ReDoS-safe rules) catches hardcoded secrets (automatically redacted in every output), `pull_request_target`/unpinned GitHub Actions, unsafe AI/LangChain tools & browser LLM keys, Solidity `tx.origin`, Go `InsecureSkipVerify`, multi-line wildcard CORS+credentials, root/`curl | sh` Dockerfiles, open Supabase/Firebase/Lambda/Postgres/Redis configs, Terraform `0.0.0.0/0`/IMDSv1, and unsafe code sinks — with `.sequrityignore`, `--exclude-tests`, `--format markdown|sarif`, drop-in [`action.yml`](./action.yml), and instant [`.pre-commit-hooks.yaml`](./.pre-commit-hooks.yaml).
 - **"Fix Once, Satisfy Many" Technical ↔ GRC Cross-Walk:** Maps every engineering fix in Parts 3–8 directly to control clauses and reusable CI evidence across all 36 frameworks in Parts 9A–9C, with built-in regulatory conflict resolvers (tokenized audit-log vs. PII retention splits, FIPS 140-3 / PQC, hardware FIDO2 MFA, private SBOMs).
-- **Self-Verified Playbook Integrity:** Continuously enforces its own quality rules via a **14-check** CI validator (`308` anchors, `429` `§X.Y` cross-refs, `129/129` exhaustive shell slicer proofs, `32` `§3.2` + `25` CLI ReDoS-tested rules, `action.yml` & `.pre-commit-hooks.yaml` audits), **34** stdlib unit tests, and live `uses: ./` GitHub Action dogfooding.
+- **Self-Verified Playbook Integrity:** Continuously enforces its own quality rules via a **14-check** CI validator (`308` anchors, `429` `§X.Y` cross-refs, `129/129` exhaustive shell slicer proofs, `32` `§3.2` + `25` CLI ReDoS-tested rules, `action.yml` & `.pre-commit-hooks.yaml` audits), **43** stdlib unit tests, and live `uses: ./` GitHub Action dogfooding.
 
 ---
 
@@ -61,12 +61,15 @@ Shipping secure, compliant software today breaks down along five predictable fau
 
 **GitHub Actions PR Gate (uses [`action.yml`](./action.yml) — SARIF 2.1.0 + Job Summary + optional PR bundle):**
 ```yaml
-- uses: smolboon/sequrity@v1.3.0   # pin to full 40-char commit SHA in production (§3.6)
+# This tree is v1.4.0. Pin the latest tagged release SHA (v1.3.0 until v1.4.0 is tagged).
+# `init` emits this pin. After tagging, update it with: git rev-parse v1.4.0
+- uses: smolboon/sequrity@904a8c77c5d99d07e7a368a01d391ed257ae08b6 # v1.3.0
   with:
-    mode: pr-gate                  # scan | pr-gate | bundle
+    mode: pr-gate                  # scan | pr-gate | bundle (unknown values exit 3)
     org-tier: startup              # startup | enterprise | regulated
     jurisdictions: EU,US-CA        # optional geo compliance overlays
-    fail-on: P1                    # P0 | P1 | P2 | P3 | none
+    fail-on: P1                    # P0 | P1 | P2 | P3 | none (case-insensitive)
+    allow-inconclusive: "false"   # true exits 0 on an inconclusive diff; verdict stays INCONCLUSIVE
     sarif-file: sequrity.sarif
 ```
 
@@ -124,6 +127,29 @@ sequrity_slice 9B.1  # EU & UK GDPR
 
 ---
 
+## Gate exit codes
+
+`scan`, Action mode `pr-gate`, and Action mode `scan` share one contract. A diff that examined nothing is not a pass.
+
+| Exit | Outcome | When |
+|---:|---|---|
+| 0 | pass | No finding at or above `--fail-on` / `fail-on`, and the scan covered at least one file |
+| 1 | finding | At least one finding at or above the threshold (`P0` is the highest) |
+| 2 | inconclusive | The scan covered 0 files, or the diff compared a ref to itself (`--base HEAD` on `HEAD`, or `--base main` while `main` is `HEAD`). The report says `INCONCLUSIVE` / `Not Tested` and never `PASS`. Fails the gate unless `--allow-inconclusive` or `allow-inconclusive: "true"` |
+| 3 | usage or infrastructure | Unknown `fail-on` or Action `mode`, a missing path, or git cannot resolve the requested ref |
+
+`fail-on` is case-insensitive (`p1` and `P1` are the same). `none` reports findings and exits 0 unless the scope is inconclusive.
+
+On `main` or `master`, `scan --changed-only` and `pr-gate` with no base compare `HEAD~1` and print a warning. That is one commit, not a full history scan. Pass `--base <ref>` for a merge range. Checkout needs `fetch-depth: 0` (or at least 2) or `HEAD~1` does not exist and the gate is inconclusive. An explicit base is never rewritten to `HEAD~1`.
+
+Untracked files are included only with `--include-untracked` / `include-untracked: "true"`.
+
+`bundle --include-scan` is not a gate. When findings are present and no threshold is set, the embedded heading is `REVIEW`, not `PASS`.
+
+`init` writes `uses: smolboon/sequrity@<40-char SHA> # <version>` using `RELEASE_PIN_SHA` and `RELEASE_PIN_VERSION` in [`scripts/sequrity_cli.py`](./scripts/sequrity_cli.py). Those constants are the latest **tagged** release at build time (currently v1.3.0 = `904a8c77c5d99d07e7a368a01d391ed257ae08b6`). When you cut a release, set them from `git rev-parse vX.Y.Z`.
+
+---
+
 ## What's Inside [`sequrity.md`](./sequrity.md)
 
 | Part | Coverage |
@@ -159,7 +185,7 @@ Verified automatically on every push and PR:
 - **Exhaustive Shell Slicer Proof:** `sequrity_slice` extracted directly from `sequrity.md` and verified line-for-line across all **129/129** sections (`13` Parts + `116` modules, `0` truncated/unbalanced fences)
 - **Live `§3.2` Secret Regex & `25`-Rule Pre-Scanner ReDoS Benchmarks:** all **32** `§3.2` patterns + all **25** CLI static pre-scanner rules mapped to real `sequrity.md` modules, tested against synthetic positives/negatives (incl. safe `yaml.SafeLoader`/`torch weights_only=True`/hardened `Dockerfile`/explicit CORS zero-FP proofs), and verified `<50ms` (actual `<1ms`) on 20 KB minified-JS input
 - **Code, Config & Live `rg` Execution:** 100% syntax pass across all `bash`/`python`/`yaml`/`json`/`xml` blocks + live piped-stdin `rg` commands (`0` `rc=2`, `0` self-hits)
-- **100% CLI Routing, SARIF 2.1.0, Action & Pre-Commit Self-Audit:** 100% reachability of all security modules & all 36 GRC frameworks, **34** stdlib unit tests (5 repo archetypes, real `git diff` `pr-bundle`, secret redaction, SARIF 2.1.0, `.sequrityignore`/`--exclude-tests`, `explain`/`init`, `action.yml` end-to-end simulation, symlink/self-contamination & `--help` guards), zero `${{ }}` shell interpolation in `action.yml`, executable `.pre-commit-hooks.yaml`, and live `uses: ./` Action dogfooding
+- **100% CLI Routing, SARIF 2.1.0, Action & Pre-Commit Self-Audit:** 100% reachability of all security modules & all 36 GRC frameworks, **43** stdlib unit tests (5 repo archetypes, real `git diff` `pr-bundle`, secret redaction, SARIF 2.1.0, `.sequrityignore`/`--exclude-tests`, `explain`/`init`, four-state scan outcomes, `action.yml` end-to-end simulation, symlink/self-contamination & `--help` guards), zero `${{ }}` shell interpolation in `action.yml`, executable `.pre-commit-hooks.yaml`, and live `uses: ./` Action dogfooding
 
 ---
 

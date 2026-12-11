@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -28,6 +29,46 @@ def _write(base: Path, rel: str, content: str) -> Path:
 
 def _fences_balanced(markdown: str) -> bool:
     return sum(1 for line in markdown.splitlines() if line.strip().startswith("```")) % 2 == 0
+
+
+def _git_env() -> dict[str, str]:
+    return {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test",
+        "GIT_AUTHOR_EMAIL": "t@e.com",
+        "GIT_COMMITTER_NAME": "Test",
+        "GIT_COMMITTER_EMAIL": "t@e.com",
+    }
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, env=_git_env())
+
+
+def _init_repo(repo: Path) -> None:
+    repo.mkdir(parents=True, exist_ok=True)
+    _git(repo, "init", "-b", "main")
+
+
+P1_SINK = "el.innerHTML = userInput;\n"
+P0_SINK = "pickle.loads(raw)\n"
+RELEASE_PIN_SHA = "904a8c77c5d99d07e7a368a01d391ed257ae08b6"
+
+
+def _action_run_script() -> str:
+    action_txt = (ROOT / "action.yml").read_text(encoding="utf-8")
+    marker = "      run: |\n"
+    if marker not in action_txt:
+        raise AssertionError("action.yml composite run step not found")
+    run_lines = []
+    for line in action_txt.split(marker, 1)[1].splitlines():
+        run_lines.append(line[8:] if line.startswith("        ") else line)
+    return "\n".join(run_lines) + "\n"
+
+
+def _run_action(env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    merged = {**os.environ, **env}
+    return subprocess.run(["bash", "-e"], input=_action_run_script(), text=True, capture_output=True, env=merged)
 
 
 class TestPlaybookParser(unittest.TestCase):
@@ -429,9 +470,9 @@ class TestCLICommands(unittest.TestCase):
         self.assertIn("Rule `SEQ-BAAS-001`", out)
         self.assertTrue(_fences_balanced(out))
 
-    def test_slice_unknown_id_returns_2(self) -> None:
+    def test_slice_unknown_id_returns_3(self) -> None:
         rc, _, err = self._run_cli(["slice", "99.99", "--playbook", str(PLAYBOOK)])
-        self.assertEqual(rc, 2)
+        self.assertEqual(rc, 3)
         self.assertIn("unknown Part/module/rule ID", err)
 
     def test_explain_list_single_and_with_module(self) -> None:
@@ -446,7 +487,7 @@ class TestCLICommands(unittest.TestCase):
         self.assertIn("### 8.1 ", out_one)
 
         rc_bad, _, err_bad = self._run_cli(["explain", "SEQ-NOPE-999"])
-        self.assertEqual(rc_bad, 2)
+        self.assertEqual(rc_bad, 3)
         self.assertIn("unknown rule ID", err_bad)
 
     def test_init_scaffolds_ignore_without_clobbering_and_supports_force(self) -> None:
@@ -601,13 +642,7 @@ class TestCLICommands(unittest.TestCase):
             self.assertIn("8.6", d3["deltas"]["all_modules"]["added"])
 
     def test_composite_action_yml_runner_end_to_end(self) -> None:
-        action_txt = (ROOT / "action.yml").read_text(encoding="utf-8")
-        marker = "      run: |\n"
-        self.assertIn(marker, action_txt)
-        run_lines = []
-        for line in action_txt.split(marker, 1)[1].splitlines():
-            run_lines.append(line[8:] if line.startswith("        ") else line)
-        run_script = "\n".join(run_lines) + "\n"
+        run_script = _action_run_script()
 
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)
@@ -652,6 +687,348 @@ class TestCLICommands(unittest.TestCase):
             out_map = gh_out.read_text(encoding="utf-8")
             self.assertIn("verdict=BLOCK", out_map)
             self.assertIn("p0-count=1", out_map)
+
+
+class TestOutcomeStates(unittest.TestCase):
+    """Four-state gate: 0 pass, 1 finding, 2 inconclusive, 3 usage/infra.
+
+    Each symptom below was observed failing on v1.3.0 before the fix.
+    """
+
+    def _run_cli(self, argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                rc = cli.main(argv)
+            except SystemExit as exc:
+                rc = int(exc.code) if isinstance(exc.code, int) else 1
+        return rc, out.getvalue(), err.getvalue()
+
+    def _main_repo_with_p1_commit(self, repo: Path) -> None:
+        _init_repo(repo)
+        _write(repo, "ok.py", "print('safe')\n")
+        _git(repo, "add", "ok.py")
+        _git(repo, "commit", "-m", "init")
+        _write(repo, "src/sink.js", P1_SINK)
+        _git(repo, "add", "src/sink.js")
+        _git(repo, "commit", "-m", "add p1 sink")
+
+    def test_changed_only_on_main_scans_head_tilde_and_warns(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            self._main_repo_with_p1_commit(repo)
+
+            rc, out, err = self._run_cli(["scan", str(repo), "--changed-only", "--fail-on", "P1", "--format", "text"])
+            self.assertEqual(rc, 1, err + out)
+            self.assertIn("SEQ-JS-001", out)
+            self.assertNotIn("files=0", out)
+            self.assertNotIn("outcome=PASS", out)
+            self.assertIn("WARNING:", err)
+            self.assertIn("HEAD~1", err)
+
+            rc_md, out_md, _ = self._run_cli(["scan", str(repo), "--changed-only", "--format", "markdown"])
+            self.assertEqual(rc_md, 0)
+            self.assertIn("`REVIEW`", out_md)
+            self.assertNotIn("`PASS`", out_md)
+            self.assertIn("SEQ-JS-001", out_md)
+
+            # Explicit --base that names the same commit must NOT silently become HEAD~1.
+            rc_self, out_self, err_self = self._run_cli([
+                "scan", str(repo), "--changed-only", "--base", "main", "--fail-on", "P1", "--format", "json",
+            ])
+            self.assertEqual(rc_self, 2, err_self + out_self)
+            data = json.loads(out_self)
+            self.assertEqual(data["outcome"], "inconclusive")
+            self.assertEqual(data["files_scanned"], 0)
+            self.assertTrue(data["self_diff"])
+            self.assertIn("INCONCLUSIVE", data["outcome_detail"])
+            self.assertNotIn("fell back to HEAD~1", err_self)
+            self.assertEqual([f["rule_id"] for f in data["findings"]], [])
+
+    def test_self_diff_empty_diff_and_zero_files_are_inconclusive(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            self._main_repo_with_p1_commit(repo)
+
+            rc, out, _ = self._run_cli([
+                "scan", str(repo), "--changed-only", "--base", "HEAD", "--format", "sarif",
+            ])
+            self.assertEqual(rc, 2)
+            sarif = json.loads(out)
+            invocation = sarif["runs"][0]["invocations"][0]
+            self.assertFalse(invocation["executionSuccessful"])
+            note = invocation["toolExecutionNotifications"][0]["message"]["text"]
+            self.assertIn("INCONCLUSIVE", note)
+            self.assertIn("Not Tested", note)
+            self.assertNotIn("`PASS`", out)
+
+            rc_ok, out_ok, _ = self._run_cli([
+                "scan", str(repo), "--changed-only", "--base", "HEAD", "--allow-inconclusive", "--format", "text",
+            ])
+            self.assertEqual(rc_ok, 0)
+            self.assertIn("INCONCLUSIVE", out_ok)
+            self.assertNotIn("outcome=PASS", out_ok)
+
+            _git(repo, "checkout", "-b", "feature")
+            _git(repo, "commit", "--allow-empty", "-m", "empty")
+            rc_empty, out_empty, _ = self._run_cli([
+                "scan", str(repo), "--changed-only", "--base", "main", "--fail-on", "P1", "--format", "text",
+            ])
+            self.assertEqual(rc_empty, 2)
+            self.assertIn("0 files scanned", out_empty)
+            self.assertIn("INCONCLUSIVE", out_empty)
+            self.assertNotIn("outcome=PASS", out_empty)
+
+            # A real feature diff still gates the changed file.
+            _write(repo, "src/other.js", P1_SINK)
+            _git(repo, "add", "src/other.js")
+            _git(repo, "commit", "-m", "real diff")
+            rc_feat, out_feat, err_feat = self._run_cli([
+                "scan", str(repo), "--changed-only", "--base", "main", "--fail-on", "P1",
+            ])
+            self.assertEqual(rc_feat, 1, err_feat + out_feat)
+            self.assertIn("SEQ-JS-001", out_feat)
+            self.assertNotIn("fell back to HEAD~1", err_feat)
+
+        with tempfile.TemporaryDirectory() as empty:
+            rc0, out0, _ = self._run_cli(["scan", empty, "--format", "text"])
+            self.assertEqual(rc0, 2)
+            self.assertIn("INCONCLUSIVE — 0 files scanned (Not Tested)", out0)
+            self.assertNotIn("outcome=PASS", out0)
+
+        with tempfile.TemporaryDirectory() as nongit:
+            _write(Path(nongit), "a.py", "print('x')\n")
+            rc_ng, out_ng, err_ng = self._run_cli(["scan", nongit, "--changed-only"])
+            self.assertEqual(rc_ng, 3)
+            self.assertIn("ERROR:", err_ng)
+            self.assertNotIn("outcome=PASS", out_ng)
+
+    def test_include_untracked_flag_scans_p1_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "repo"
+            _init_repo(repo)
+            _write(repo, "ok.py", "print('safe')\n")
+            _git(repo, "add", "ok.py")
+            _git(repo, "commit", "-m", "init")
+            _write(repo, "readme.txt", "clean\n")
+            _git(repo, "add", "readme.txt")
+            _git(repo, "commit", "-m", "readme")
+            _write(repo, "src/sink.js", P1_SINK)
+
+            rc_off, out_off, _ = self._run_cli(["scan", str(repo), "--changed-only", "--fail-on", "P1"])
+            self.assertEqual(rc_off, 0, out_off)
+            self.assertNotIn("SEQ-JS-001", out_off)
+            self.assertNotIn("files=0", out_off)
+
+            rc_on, out_on, _ = self._run_cli([
+                "scan", str(repo), "--changed-only", "--include-untracked", "--fail-on", "P1",
+            ])
+            self.assertEqual(rc_on, 1, out_on)
+            self.assertIn("SEQ-JS-001", out_on)
+            self.assertIn("src/sink.js", out_on)
+
+    def test_fail_on_is_case_insensitive_and_unknown_exits_3(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo, "bad.py", P0_SINK)
+            rc_p1, out_p1, err_p1 = self._run_cli(["scan", str(repo), "--fail-on", "p1"])
+            self.assertEqual(rc_p1, 1, err_p1 + out_p1)
+            self.assertIn("SEQ-PY-002", out_p1)
+
+            rc_bad, out_bad, err_bad = self._run_cli(["scan", str(repo), "--fail-on", "critical"])
+            self.assertEqual(rc_bad, 3)
+            self.assertIn("unknown", err_bad.lower())
+            self.assertIn("fail-on", err_bad)
+            self.assertNotIn("sequrity scan:", out_bad)
+            self.assertNotIn("outcome=PASS", out_bad)
+
+    def test_bundle_review_heading_and_quiet_broken_pipe(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td) / "app"
+            _write(repo, "src/sink.js", P1_SINK)
+            rc, out, _ = self._run_cli([
+                "bundle", str(repo), "--include-scan", "--playbook", str(PLAYBOOK),
+            ])
+            self.assertEqual(rc, 0)
+            self.assertIn("## `sequrity` Static Pre-Scan — `REVIEW`", out)
+            self.assertNotIn("## `sequrity` Static Pre-Scan — `PASS`", out)
+            self.assertIn("SEQ-JS-001", out)
+
+            for argv in (
+                ["bundle", str(repo), "--include-scan", "--playbook", str(PLAYBOOK)],
+                ["pr-bundle", str(repo), "--files", "src/sink.js", "--include-scan", "--playbook", str(PLAYBOOK)],
+            ):
+                proc = subprocess.Popen(
+                    [sys.executable, str(ROOT / "scripts" / "sequrity_cli.py"), *argv],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                )
+                assert proc.stdout is not None and proc.stderr is not None
+                proc.stdout.close()
+                err = proc.stderr.read()
+                proc.stderr.close()
+                rc_pipe = proc.wait()
+                self.assertEqual(rc_pipe, 0, err)
+                self.assertNotIn(b"Traceback", err)
+                self.assertNotIn(b"BrokenPipeError", err)
+
+    def test_init_pins_release_sha_and_clears_seq_ci_002(self) -> None:
+        src = (ROOT / "scripts" / "sequrity_cli.py").read_text(encoding="utf-8")
+        self.assertIn("RELEASE_PIN_SHA", src)
+        self.assertIn(RELEASE_PIN_SHA, src)
+        self.assertIn("git rev-parse", src)
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            rc, out, _ = self._run_cli(["init", str(repo)])
+            self.assertEqual(rc, 0)
+            self.assertNotIn("smolboon/sequrity@main", out)
+            match = re.search(r"smolboon/sequrity@([0-9a-f]{40})\s+#\s+(v\d+\.\d+\.\d+)", out)
+            self.assertIsNotNone(match)
+            assert match is not None
+            self.assertEqual(match.group(1), RELEASE_PIN_SHA)
+            self.assertEqual(match.group(2), "v1.3.0")
+
+            yaml_block = out.split("```yaml", 1)[1].split("```", 1)[0]
+            wf = _write(repo, ".github/workflows/sequrity.yml", yaml_block)
+            scanned = cli.run_static_scan(repo, only_files=[wf.relative_to(repo).as_posix()])
+            self.assertNotIn("SEQ-CI-002", [f["rule_id"] for f in scanned["findings"]])
+
+    def test_action_rejects_bad_inputs_and_normalizes_case(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = base / "demo"
+            _write(repo, "bad.py", P0_SINK)
+            gh_out = base / "gh_output.txt"
+            sarif_p = base / "out.sarif"
+
+            def run(**overrides: str) -> subprocess.CompletedProcess[str]:
+                env = {
+                    "ACTION_PATH": str(ROOT),
+                    "GH_BASE_REF": "",
+                    "INPUT_MODE": "scan",
+                    "INPUT_PATH": str(repo),
+                    "INPUT_FAIL_ON": "P1",
+                    "INPUT_CHANGED_ONLY": "false",
+                    "INPUT_BASE_REF": "",
+                    "INPUT_ORG_TIER": "startup",
+                    "INPUT_JURISDICTIONS": "",
+                    "INPUT_EXCLUDE_TESTS": "false",
+                    "INPUT_IGNORE_RULES": "",
+                    "INPUT_SARIF_FILE": str(sarif_p),
+                    "INPUT_BUNDLE_FILE": "",
+                    "INPUT_WRITE_SUMMARY": "false",
+                    "INPUT_ALLOW_INCONCLUSIVE": "false",
+                    "INPUT_INCLUDE_UNTRACKED": "false",
+                    "GITHUB_OUTPUT": str(gh_out),
+                    "GITHUB_STEP_SUMMARY": "",
+                }
+                env.update(overrides)
+                if gh_out.exists():
+                    gh_out.unlink()
+                if sarif_p.exists():
+                    sarif_p.unlink()
+                return _run_action(env)
+
+            bad_fail = run(INPUT_FAIL_ON="critical")
+            blob = bad_fail.stdout + bad_fail.stderr
+            self.assertEqual(bad_fail.returncode, 3, blob)
+            self.assertIn("unknown fail-on", blob)
+            self.assertFalse(sarif_p.exists())
+            self.assertNotIn("verdict=PASS", blob)
+
+            bad_mode = run(INPUT_MODE="bogus")
+            blob_m = bad_mode.stdout + bad_mode.stderr
+            self.assertEqual(bad_mode.returncode, 3, blob_m)
+            self.assertIn("unknown mode", blob_m)
+            self.assertFalse(sarif_p.exists())
+
+            bad_bool = run(INPUT_CHANGED_ONLY="maybe")
+            self.assertEqual(bad_bool.returncode, 3, bad_bool.stdout + bad_bool.stderr)
+            self.assertIn("changed-only", bad_bool.stdout + bad_bool.stderr)
+
+            good = run(INPUT_FAIL_ON="p1", INPUT_MODE="SCAN")
+            self.assertEqual(good.returncode, 1, good.stdout + good.stderr)
+            written = gh_out.read_text(encoding="utf-8")
+            self.assertIn("verdict=BLOCK", written)
+            self.assertIn("p0-count=1", written)
+            self.assertNotIn("verdict=PASS", written)
+
+    def test_action_pr_gate_on_main_blocks_and_allow_inconclusive_opts_in(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = base / "repo"
+            self._main_repo_with_p1_commit(repo)
+            gh_out = base / "gh_output.txt"
+            sarif_p = base / "out.sarif"
+            bundle_p = base / "out.md"
+
+            def run(**overrides: str) -> subprocess.CompletedProcess[str]:
+                env = {
+                    "ACTION_PATH": str(ROOT),
+                    "GH_BASE_REF": "",
+                    "INPUT_MODE": "pr-gate",
+                    "INPUT_PATH": str(repo),
+                    "INPUT_FAIL_ON": "P1",
+                    "INPUT_CHANGED_ONLY": "false",
+                    "INPUT_BASE_REF": "",
+                    "INPUT_ORG_TIER": "startup",
+                    "INPUT_JURISDICTIONS": "",
+                    "INPUT_EXCLUDE_TESTS": "false",
+                    "INPUT_IGNORE_RULES": "",
+                    "INPUT_SARIF_FILE": str(sarif_p),
+                    "INPUT_BUNDLE_FILE": str(bundle_p),
+                    "INPUT_WRITE_SUMMARY": "true",
+                    "INPUT_ALLOW_INCONCLUSIVE": "false",
+                    "INPUT_INCLUDE_UNTRACKED": "false",
+                    "GITHUB_OUTPUT": str(gh_out),
+                    "GITHUB_STEP_SUMMARY": str(base / "summary.md"),
+                }
+                env.update(overrides)
+                if gh_out.exists():
+                    gh_out.unlink()
+                return _run_action(env)
+
+            blocked = run()
+            blob = blocked.stdout + blocked.stderr
+            self.assertEqual(blocked.returncode, 1, blob)
+            self.assertIn("HEAD~1", blob)
+            written = gh_out.read_text(encoding="utf-8")
+            self.assertIn("verdict=BLOCK", written)
+            self.assertNotIn("verdict=PASS", written)
+            self.assertIn("SEQ-JS-001", bundle_p.read_text(encoding="utf-8"))
+
+            full = run(INPUT_MODE="scan")
+            self.assertEqual(full.returncode, 1, full.stdout + full.stderr)
+            self.assertIn("verdict=BLOCK", gh_out.read_text(encoding="utf-8"))
+
+            # Drop the P1 commit's parent range by comparing HEAD to itself via an explicit base.
+            vacuous = run(INPUT_BASE_REF="HEAD", INPUT_FAIL_ON="P1")
+            vac_blob = vacuous.stdout + vacuous.stderr
+            self.assertEqual(vacuous.returncode, 2, vac_blob)
+            vac_out = gh_out.read_text(encoding="utf-8")
+            self.assertIn("verdict=INCONCLUSIVE", vac_out)
+            self.assertNotIn("verdict=PASS", vac_out)
+
+            allowed = run(INPUT_BASE_REF="HEAD", INPUT_ALLOW_INCONCLUSIVE="true")
+            self.assertEqual(allowed.returncode, 0, allowed.stdout + allowed.stderr)
+            allowed_out = gh_out.read_text(encoding="utf-8")
+            self.assertIn("verdict=INCONCLUSIVE", allowed_out)
+            self.assertNotIn("verdict=PASS", allowed_out)
+
+    def test_readme_action_and_changelog_document_v140_contract(self) -> None:
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        action = (ROOT / "action.yml").read_text(encoding="utf-8")
+        self.assertIn("allow-inconclusive", readme)
+        self.assertIn("allow-inconclusive", action)
+        self.assertIn("inconclusive", readme.lower())
+        self.assertIn("inconclusive", action.lower())
+        self.assertIn("HEAD~1", action)
+        self.assertEqual(cli.CLI_VERSION, "1.4.0")
+        changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertIn("1.4.0", changelog)
+        self.assertIn(RELEASE_PIN_SHA, changelog)
+        self.assertIn("git rev-parse", changelog)
 
 
 if __name__ == "__main__":

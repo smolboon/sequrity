@@ -251,6 +251,17 @@ def verify_action_and_precommit(errors: list[str]) -> int:
                     r = subprocess.run(["bash", "-n"], input=run_body, text=True, capture_output=True)
                     if r.returncode != 0:
                         errors.append(f"action.yml run bash syntax error: {r.stderr.strip()[:120]}")
+                    if not re.search(
+                        r"""known_modes\s*=\s*\{\s*["']scan["']\s*,\s*["']pr-gate["']\s*,\s*["']bundle["']\s*\}""",
+                        run_body,
+                    ):
+                        errors.append("action.yml: run step must contain a mode allowlist {scan, pr-gate, bundle}")
+                    if "unknown mode" not in run_body:
+                        errors.append("action.yml: run step must reject an unknown mode (exit 3)")
+                    if "unknown fail-on" not in run_body:
+                        errors.append("action.yml: run step must reject an unknown fail-on value (exit 3)")
+                    if "allow-inconclusive" not in run_body:
+                        errors.append("action.yml: run step must honor allow-inconclusive")
 
     if not PRECOMMIT_YML.is_file():
         errors.append(".pre-commit-hooks.yaml is missing")

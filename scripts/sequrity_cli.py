@@ -11,6 +11,12 @@ Subcommands:
   slice     <ids..>  Extract exact Part (e.g., 6, 7, 9A), module (e.g., 2.7, 7.14), or SEQ-* rule
   list               List all available Part and module IDs with line/token sizes
   diff      <repo>   Snapshot and diff a repo's security-relevant surface manifest
+
+Gate outcomes for `scan` (and the GitHub Action `scan` / `pr-gate` modes):
+  0  pass
+  1  finding at or above --fail-on
+  2  inconclusive (0 files, or a ref compared with itself) — not a pass
+  3  usage or infrastructure error
 """
 from __future__ import annotations
 
@@ -23,9 +29,30 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
-CLI_VERSION = "1.3.0"
+CLI_VERSION = "1.4.0"
+
+# Pin embedded by `init` in the GitHub Action `uses:` line. This is the commit
+# SHA of the latest *tagged* release at the time the constant was set (v1.3.0).
+# v1.4.0's own SHA does not exist until that tag is created. When cutting a
+# release, update both constants from the tag:
+#   git rev-parse vX.Y.Z
+RELEASE_PIN_SHA = "904a8c77c5d99d07e7a368a01d391ed257ae08b6"
+RELEASE_PIN_VERSION = "v1.3.0"
+
+EXIT_PASS = 0
+EXIT_FINDING = 1
+EXIT_INCONCLUSIVE = 2
+EXIT_USAGE = 3
+
+FAIL_ON_VALUES = ("P0", "P1", "P2", "P3", "none")
+# Action `mode` allowlist. action.yml repeats this as `known_modes` and rejects
+# anything else with exit 3 before scanning. Keep the two copies in sync.
+ACTION_MODES = ("scan", "pr-gate", "bundle")
+DEFAULT_DIFF_BRANCHES = {"main", "master"}
+INCONCLUSIVE_ZERO_FILES = "INCONCLUSIVE — 0 files scanned (Not Tested)"
+INCONCLUSIVE_SELF_DIFF = "INCONCLUSIVE — diff compared a ref to itself (Not Tested)"
 DEFAULT_PLAYBOOK = Path(__file__).resolve().parent.parent / "sequrity.md"
 
 SKIP_DIRS = {
@@ -989,6 +1016,95 @@ def run_static_scan(
     }
 
 
+class DiffScope(NamedTuple):
+    files: list[str]
+    base_used: str | None
+    head_used: str
+    self_diff: bool
+    warning: str
+    inconclusive_detail: str
+
+
+class SequrityArgumentParser(argparse.ArgumentParser):
+    """Usage errors are exit 3 so exit 2 stays reserved for inconclusive gates."""
+
+    def error(self, message: str) -> None:
+        self.print_usage(sys.stderr)
+        self.exit(EXIT_USAGE, f"{self.prog}: error: {message}\n")
+
+
+def normalize_fail_on(value: str | None, *, default: str | None = None) -> str | None:
+    """Accept P0–P3 and none, case-insensitively. Unknown values are a usage error."""
+    if value is None:
+        return default
+    token = str(value).strip()
+    if not token:
+        return default
+    low = token.lower()
+    if low == "none":
+        return "none"
+    if low in {"p0", "p1", "p2", "p3"}:
+        return low.upper()
+    print(
+        f"ERROR: unknown --fail-on {token!r}; expected P0, P1, P2, P3, or none",
+        file=sys.stderr,
+    )
+    raise SystemExit(EXIT_USAGE)
+
+
+def _blocking_findings(scan_result: dict[str, Any], fail_on: str | None) -> bool:
+    if not fail_on or fail_on == "none":
+        return False
+    thresh = SEV_RANK[fail_on]
+    return any(SEV_RANK.get(f["severity"], 9) <= thresh for f in scan_result["findings"])
+
+
+def classify_scan_outcome(
+    scan_result: dict[str, Any],
+    *,
+    self_diff: bool,
+    fail_on: str | None,
+    preset_detail: str = "",
+) -> tuple[str, str]:
+    """Return (outcome, detail). A blocking finding outranks an inconclusive scope."""
+    if _blocking_findings(scan_result, fail_on):
+        return "finding", ""
+    if self_diff:
+        return "inconclusive", preset_detail or INCONCLUSIVE_SELF_DIFF
+    if scan_result["files_scanned"] == 0:
+        return "inconclusive", preset_detail or INCONCLUSIVE_ZERO_FILES
+    return "pass", ""
+
+
+def _verdict_label(outcome: str, fail_on: str | None, has_findings: bool) -> str:
+    if outcome == "inconclusive":
+        return "INCONCLUSIVE"
+    if outcome == "finding":
+        return "BLOCK_MERGE"
+    if has_findings and (not fail_on or fail_on == "none"):
+        return "REVIEW"
+    return "PASS"
+
+
+def _finding_table(scan_result: dict[str, Any]) -> list[str]:
+    rows = [
+        "",
+        f"> **{scan_result['total_findings']}** deterministic static lead(s) across `{scan_result['files_scanned']}` files "
+        f"(`P0={scan_result['by_severity']['P0']}`, `P1={scan_result['by_severity']['P1']}`, `P2={scan_result['by_severity']['P2']}`). "
+        f"Verify via `§2.3` 7-Question Gate. All secret values are pre-redacted.",
+        "",
+        "| Sev | Rule | Location | Module | CWE | Summary / Redacted Evidence |",
+        "|---|---|---|---|---|---|",
+    ]
+    for finding in scan_result["findings"][:50]:
+        evidence = finding["snippet"].replace("|", "\\|").replace("`", "'")
+        rows.append(
+            f"| **{finding['severity']}** | `{finding['rule_id']}` | `{finding['file']}:{finding['line']}` | "
+            f"`§{finding['module']}` | `{finding['cwe']}` | {finding['title']} (`{evidence}`) |"
+        )
+    return rows
+
+
 def findings_to_sarif(scan_result: dict[str, Any]) -> dict[str, Any]:
     """Emit spec-compliant SARIF 2.1.0 JSON compatible with GitHub Code Scanning."""
     rules_map: dict[str, dict[str, Any]] = {}
@@ -1030,84 +1146,232 @@ def findings_to_sarif(scan_result: dict[str, Any]) -> dict[str, Any]:
             },
         })
 
+    run: dict[str, Any] = {
+        "tool": {
+            "driver": {
+                "name": "sequrity_cli",
+                "version": CLI_VERSION,
+                "informationUri": "https://github.com/smolboon/sequrity",
+                "rules": list(rules_map.values()),
+            }
+        },
+        "results": results,
+    }
+    if scan_result.get("outcome") == "inconclusive":
+        detail = scan_result.get("outcome_detail") or INCONCLUSIVE_ZERO_FILES
+        run["invocations"] = [
+            {
+                "executionSuccessful": False,
+                "toolExecutionNotifications": [
+                    {
+                        "descriptor": {"id": "INCONCLUSIVE"},
+                        "message": {"text": detail},
+                        "level": "error",
+                    }
+                ],
+            }
+        ]
+
     return {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
-        "runs": [
-            {
-                "tool": {
-                    "driver": {
-                        "name": "sequrity_cli",
-                        "version": CLI_VERSION,
-                        "informationUri": "https://github.com/smolboon/sequrity",
-                        "rules": list(rules_map.values()),
-                    }
-                },
-                "results": results,
-            }
-        ],
+        "runs": [run],
     }
 
 
 def format_scan_markdown(scan_result: dict[str, Any], *, fail_on: str | None = None) -> str:
-    verdict = "PASS"
-    if fail_on and any(SEV_RANK.get(f["severity"], 9) <= SEV_RANK[fail_on] for f in scan_result["findings"]):
-        verdict = "BLOCK_MERGE"
+    fail_on_norm = fail_on if fail_on in (None, *FAIL_ON_VALUES) else normalize_fail_on(fail_on)
+    outcome = scan_result.get("outcome")
+    detail = scan_result.get("outcome_detail") or ""
+    if outcome not in {"pass", "finding", "inconclusive"}:
+        outcome, detail = classify_scan_outcome(
+            scan_result,
+            self_diff=bool(scan_result.get("self_diff")),
+            fail_on=fail_on_norm,
+            preset_detail=detail,
+        )
+    label = _verdict_label(outcome, fail_on_norm, bool(scan_result["findings"]))
+    if outcome == "inconclusive":
+        banner = detail or INCONCLUSIVE_ZERO_FILES
+        rows = [
+            f"## `sequrity` Static Pre-Scan — `{label}`",
+            "",
+            f"> {banner} Not a pass.",
+        ]
+        if scan_result["findings"]:
+            rows.extend(_finding_table(scan_result))
+        return "\n".join(rows)
     if not scan_result["findings"]:
         return (
-            f"## `sequrity` Static Pre-Scan — `{verdict}`\n\n"
+            f"## `sequrity` Static Pre-Scan — `{label}`\n\n"
             f"> Zero high-confidence P0–P2 static leads detected across `{scan_result['files_scanned']}` scanned file(s). "
             f"Proceed with manual/LLM authZ, tenant-isolation, and business-logic review."
         )
-    rows = [
-        f"## `sequrity` Static Pre-Scan — `{verdict}`",
-        "",
-        f"> **{scan_result['total_findings']}** deterministic static lead(s) across `{scan_result['files_scanned']}` files "
-        f"(`P0={scan_result['by_severity']['P0']}`, `P1={scan_result['by_severity']['P1']}`, `P2={scan_result['by_severity']['P2']}`). "
-        f"Verify via `§2.3` 7-Question Gate. All secret values are pre-redacted.",
-        "",
-        "| Sev | Rule | Location | Module | CWE | Summary / Redacted Evidence |",
-        "|---|---|---|---|---|---|",
-    ]
-    for f in scan_result["findings"][:50]:
-        ev = f["snippet"].replace("|", "\\|").replace("`", "'")
-        rows.append(f"| **{f['severity']}** | `{f['rule_id']}` | `{f['file']}:{f['line']}` | `§{f['module']}` | `{f['cwe']}` | {f['title']} (`{ev}`) |")
+    rows = [f"## `sequrity` Static Pre-Scan — `{label}`", *_finding_table(scan_result)]
     return "\n".join(rows)
 
 
-def resolve_git_changed_files(repo: Path, base: str | None, head: str | None, staged: bool) -> list[str]:
-    if staged:
-        cmd = ["git", "-C", str(repo), "diff", "--cached", "--name-only", "--diff-filter=ACMR"]
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        if r.returncode != 0:
-            print(f"ERROR: git diff --cached failed: {r.stderr.strip()}", file=sys.stderr)
-            raise SystemExit(2)
-        return [l.strip() for l in r.stdout.splitlines() if l.strip()]
+def _git_run(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
 
-    candidates = [base] if base else ["main", "origin/main", "master", "HEAD~1"]
-    head_ref = head or "HEAD"
+
+def _rev_parse(repo: Path, ref: str) -> str | None:
+    result = _git_run(repo, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
+    if result.returncode != 0:
+        return None
+    sha = result.stdout.strip()
+    return sha or None
+
+
+def _current_branch(repo: Path) -> str | None:
+    result = _git_run(repo, "symbolic-ref", "--quiet", "--short", "HEAD")
+    if result.returncode != 0:
+        return None
+    name = result.stdout.strip()
+    return name or None
+
+
+def _diff_name_only(repo: Path, base: str, head: str) -> list[str] | None:
+    for args in (
+        ["diff", "--name-only", "--diff-filter=ACMR", f"{base}...{head}"],
+        ["diff", "--name-only", "--diff-filter=ACMR", base, head],
+    ):
+        result = _git_run(repo, *args)
+        if result.returncode == 0:
+            return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    return None
+
+
+def _untracked_files(repo: Path) -> list[str]:
+    result = _git_run(repo, "ls-files", "--others", "--exclude-standard")
+    if result.returncode != 0:
+        print(f"ERROR: git ls-files failed: {result.stderr.strip()}", file=sys.stderr)
+        raise SystemExit(EXIT_USAGE)
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def _dedupe_paths(items: list[str]) -> list[str]:
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for item in items:
+        if item and item not in seen:
+            seen.add(item)
+            ordered.append(item)
+    return ordered
+
+
+def _default_branch_fallback_warning(branch: str) -> str:
+    return (
+        "WARNING: sequrity diff scope fell back to HEAD~1\n"
+        f"  branch: {branch}\n"
+        "  reason: no --base was given on the default branch; "
+        f"{branch}...HEAD compares that commit to itself and would scan nothing\n"
+        "  scanned: HEAD~1..HEAD only — this is not a full-history or merge-range scan\n"
+        "  to choose a range: pass --base <ref>"
+    )
+
+
+def _resolve_feature_base(repo: Path, head_ref: str, head_sha: str) -> tuple[list[str], str | None, bool, str]:
+    """Pick the first base that is not the same commit as HEAD. A self-comparison is inconclusive."""
+    saw_self = False
     last_err = ""
-    for b in candidates:
-        if not b:
+    for candidate in ("main", "origin/main", "master", "HEAD~1"):
+        candidate_sha = _rev_parse(repo, candidate)
+        if candidate_sha is None:
             continue
-        r = subprocess.run(
-            ["git", "-C", str(repo), "diff", "--name-only", "--diff-filter=ACMR", f"{b}...{head_ref}"],
-            capture_output=True,
-            text=True,
-        )
-        if r.returncode == 0:
-            return [l.strip() for l in r.stdout.splitlines() if l.strip()]
-        r2 = subprocess.run(
-            ["git", "-C", str(repo), "diff", "--name-only", "--diff-filter=ACMR", b, head_ref],
-            capture_output=True,
-            text=True,
-        )
-        if r2.returncode == 0:
-            return [l.strip() for l in r2.stdout.splitlines() if l.strip()]
-        last_err = r2.stderr.strip() or r.stderr.strip()
+        if candidate_sha == head_sha:
+            saw_self = True
+            continue
+        names = _diff_name_only(repo, candidate, head_ref)
+        if names is None:
+            last_err = f"git diff {candidate}..{head_ref} failed"
+            continue
+        return names, candidate, False, ""
+    if saw_self:
+        return [], None, True, INCONCLUSIVE_SELF_DIFF
+    print(
+        f"ERROR: unable to resolve git diff ({last_err or 'no base ref'}). Pass --files or --base <ref>.",
+        file=sys.stderr,
+    )
+    raise SystemExit(EXIT_USAGE)
 
-    print(f"ERROR: unable to resolve git diff ({last_err}). Pass --files or --base <ref>.", file=sys.stderr)
-    raise SystemExit(2)
+
+def resolve_git_changed_files(
+    repo: Path,
+    base: str | None,
+    head: str | None,
+    staged: bool,
+    include_untracked: bool = False,
+) -> DiffScope:
+    head_ref = head or "HEAD"
+    if staged:
+        result = _git_run(repo, "diff", "--cached", "--name-only", "--diff-filter=ACMR")
+        if result.returncode != 0:
+            print(f"ERROR: git diff --cached failed: {result.stderr.strip()}", file=sys.stderr)
+            raise SystemExit(EXIT_USAGE)
+        files = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+        if include_untracked:
+            files = _dedupe_paths(files + _untracked_files(repo))
+        return DiffScope(files, "--staged", head_ref, False, "", "")
+
+    head_sha = _rev_parse(repo, head_ref)
+    if head_sha is None:
+        print(
+            f"ERROR: unable to resolve git revision {head_ref!r} "
+            "(not a git repository, or the ref does not exist).",
+            file=sys.stderr,
+        )
+        raise SystemExit(EXIT_USAGE)
+
+    warning = ""
+    detail = ""
+    self_diff = False
+    base_used: str | None = None
+    files: list[str] = []
+
+    if base:
+        base_sha = _rev_parse(repo, base)
+        if base_sha is None:
+            print(
+                f"ERROR: unable to resolve git base {base!r}. Pass --files or a valid --base.",
+                file=sys.stderr,
+            )
+            raise SystemExit(EXIT_USAGE)
+        base_used = base
+        if base_sha == head_sha:
+            self_diff = True
+            detail = INCONCLUSIVE_SELF_DIFF
+        else:
+            names = _diff_name_only(repo, base, head_ref)
+            if names is None:
+                print(f"ERROR: git diff {base}..{head_ref} failed.", file=sys.stderr)
+                raise SystemExit(EXIT_USAGE)
+            files = names
+    else:
+        branch = _current_branch(repo)
+        if branch in DEFAULT_DIFF_BRANCHES:
+            warning = _default_branch_fallback_warning(branch)
+            base_used = "HEAD~1"
+            parent = _rev_parse(repo, "HEAD~1")
+            if parent is None or parent == head_sha:
+                self_diff = True
+                detail = (
+                    "INCONCLUSIVE — HEAD~1 does not exist; no diff range (Not Tested)"
+                    if parent is None
+                    else INCONCLUSIVE_SELF_DIFF
+                )
+            else:
+                names = _diff_name_only(repo, "HEAD~1", head_ref)
+                if names is None:
+                    print("ERROR: git diff HEAD~1 failed.", file=sys.stderr)
+                    raise SystemExit(EXIT_USAGE)
+                files = names
+        else:
+            files, base_used, self_diff, detail = _resolve_feature_base(repo, head_ref, head_sha)
+
+    if include_untracked:
+        files = _dedupe_paths(files + _untracked_files(repo))
+    return DiffScope(files, base_used, head_ref, self_diff, warning, detail)
 
 
 def format_profile_yaml(profile: dict[str, Any], full_bytes: int, bundle_bytes: int) -> str:
@@ -1194,7 +1458,7 @@ def _require_playbook(path_str: str) -> Path:
     p = Path(path_str)
     if not p.is_file():
         print(f"ERROR: playbook not found: {p}", file=sys.stderr)
-        raise SystemExit(2)
+        raise SystemExit(EXIT_USAGE)
     return p
 
 
@@ -1202,7 +1466,7 @@ def _require_repo(path_str: str) -> Path:
     p = Path(path_str)
     if not p.is_dir():
         print(f"ERROR: repository directory not found: {p}", file=sys.stderr)
-        raise SystemExit(2)
+        raise SystemExit(EXIT_USAGE)
     return p
 
 
@@ -1262,12 +1526,29 @@ def cmd_pr_bundle(args: argparse.Namespace) -> int:
     repo = _require_repo(args.repo)
     parts, modules = parse_playbook_sections(playbook)
 
+    self_diff = False
+    preset_detail = ""
     if args.files:
         changed_files = args.files
     else:
-        changed_files = resolve_git_changed_files(repo, args.base, args.head, args.staged)
+        scope = resolve_git_changed_files(
+            repo, args.base, args.head, args.staged, include_untracked=args.include_untracked,
+        )
+        if scope.warning:
+            print(scope.warning, file=sys.stderr)
+        changed_files = scope.files
+        self_diff = scope.self_diff
+        preset_detail = scope.inconclusive_detail
 
-    scan_res = run_static_scan(repo, only_files=changed_files) if args.include_scan else None
+    scan_res = None
+    if args.include_scan:
+        scan_res = run_static_scan(repo, only_files=changed_files)
+        outcome, detail = classify_scan_outcome(
+            scan_res, self_diff=self_diff, fail_on=None, preset_detail=preset_detail,
+        )
+        scan_res["outcome"] = outcome
+        scan_res["outcome_detail"] = detail
+        scan_res["self_diff"] = self_diff
     extra_mods = _parse_csv_arg(args.include_modules)
     if scan_res:
         extra_mods.extend(f["module"] for f in scan_res["findings"])
@@ -1317,13 +1598,39 @@ def _emit_bundle(bundle: str, profile: dict[str, Any], full_bytes: int, out_arg:
     return 0
 
 
+def _attach_scan_outcome(
+    result: dict[str, Any],
+    *,
+    self_diff: bool,
+    fail_on: str | None,
+    preset_detail: str,
+) -> tuple[str, str]:
+    outcome, detail = classify_scan_outcome(
+        result, self_diff=self_diff, fail_on=fail_on, preset_detail=preset_detail,
+    )
+    result["outcome"] = outcome
+    result["outcome_detail"] = detail
+    result["self_diff"] = self_diff
+    return outcome, detail
+
+
 def cmd_scan(args: argparse.Namespace) -> int:
     repo = _require_repo(args.repo)
+    fail_on = normalize_fail_on(args.fail_on)
     only_files: list[str] | None = None
+    self_diff = False
+    preset_detail = ""
     if args.files:
         only_files = args.files
     elif args.changed_only or args.staged:
-        only_files = resolve_git_changed_files(repo, args.base, args.head, args.staged)
+        scope = resolve_git_changed_files(
+            repo, args.base, args.head, args.staged, include_untracked=args.include_untracked,
+        )
+        if scope.warning:
+            print(scope.warning, file=sys.stderr)
+        only_files = scope.files
+        self_diff = scope.self_diff
+        preset_detail = scope.inconclusive_detail
 
     result = run_static_scan(
         repo,
@@ -1332,22 +1639,28 @@ def cmd_scan(args: argparse.Namespace) -> int:
         ignore_rules=set(_parse_csv_arg(args.ignore_rules)),
         only_rules=set(_parse_csv_arg(args.only_rules)),
     )
+    outcome, detail = _attach_scan_outcome(
+        result, self_diff=self_diff, fail_on=fail_on, preset_detail=preset_detail,
+    )
+    label = _verdict_label(outcome, fail_on, bool(result["findings"]))
     if args.format == "sarif":
         payload = json.dumps(findings_to_sarif(result), indent=2) + "\n"
     elif args.format == "json":
         payload = json.dumps(result, indent=2) + "\n"
     elif args.format == "markdown":
-        payload = format_scan_markdown(result, fail_on=args.fail_on) + "\n"
+        payload = format_scan_markdown(result, fail_on=fail_on) + "\n"
     else:
         lines = [
             f"sequrity scan: {result['target_name']} | files={result['files_scanned']} | "
             f"findings={result['total_findings']} (P0={result['by_severity']['P0']}, "
-            f"P1={result['by_severity']['P1']}, P2={result['by_severity']['P2']})"
+            f"P1={result['by_severity']['P1']}, P2={result['by_severity']['P2']}) | outcome={label}"
         ]
-        for f in result["findings"]:
+        if outcome == "inconclusive" and detail:
+            lines.append(detail)
+        for finding in result["findings"]:
             lines.append(
-                f"  [{f['severity']}] {f['file']}:{f['line']}  {f['rule_id']} (§{f['module']} / {f['cwe']}) "
-                f"{f['title']} :: {f['snippet']}"
+                f"  [{finding['severity']}] {finding['file']}:{finding['line']}  {finding['rule_id']} "
+                f"(§{finding['module']} / {finding['cwe']}) {finding['title']} :: {finding['snippet']}"
             )
         payload = "\n".join(lines) + "\n"
 
@@ -1358,11 +1671,11 @@ def cmd_scan(args: argparse.Namespace) -> int:
     else:
         sys.stdout.write(payload)
 
-    if args.fail_on and args.fail_on != "none":
-        thresh = SEV_RANK[args.fail_on]
-        if any(SEV_RANK.get(f["severity"], 9) <= thresh for f in result["findings"]):
-            return 1
-    return 0
+    if outcome == "finding":
+        return EXIT_FINDING
+    if outcome == "inconclusive" and not args.allow_inconclusive:
+        return EXIT_INCONCLUSIVE
+    return EXIT_PASS
 
 
 def cmd_explain(args: argparse.Namespace) -> int:
@@ -1376,7 +1689,7 @@ def cmd_explain(args: argparse.Namespace) -> int:
     rid = args.rule_id.strip().upper()
     if rid not in catalog:
         print(f"ERROR: unknown rule ID '{args.rule_id}'. Run `sequrity_cli.py explain --list`.", file=sys.stderr)
-        return 2
+        return EXIT_USAGE
     meta = catalog[rid]
     print(f"Rule:        {rid} [{meta['severity']}]")
     print(f"Title:       {meta['title']}")
@@ -1439,7 +1752,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "        with:\n"
         "          fetch-depth: 0\n"
         "          persist-credentials: false\n"
-        "      - uses: smolboon/sequrity@main   # pin to 40-char release SHA in prod\n"
+        f"      - uses: smolboon/sequrity@{RELEASE_PIN_SHA} # {RELEASE_PIN_VERSION}\n"
         "        with:\n"
         "          mode: pr-gate\n"
         f"          org-tier: {args.org_tier}\n"
@@ -1451,7 +1764,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "```yaml\n"
         "repos:\n"
         "  - repo: https://github.com/smolboon/sequrity\n"
-        "    rev: v1.3.0\n"
+        f"    rev: {RELEASE_PIN_VERSION}\n"
         "    hooks:\n"
         "      - id: sequrity-scan\n"
         "```\n"
@@ -1482,7 +1795,7 @@ def cmd_slice(args: argparse.Namespace) -> int:
             missing.append(raw_id)
     if missing:
         print(f"ERROR: unknown Part/module/rule ID(s): {', '.join(missing)}", file=sys.stderr)
-        return 2
+        return EXIT_USAGE
     out = "\n\n---\n\n".join(selected) + "\n"
     sys.stdout.write(out)
     b = len(out.encode("utf-8"))
@@ -1552,9 +1865,12 @@ def _add_routing_flags(sp: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="sequrity_cli.py", description="Zero-dependency profiler, slicer, SARIF pre-scanner & bundle builder for sequrity.md")
+    p = SequrityArgumentParser(
+        prog="sequrity_cli.py",
+        description="Zero-dependency profiler, slicer, SARIF pre-scanner & bundle builder for sequrity.md",
+    )
     p.add_argument("--playbook", default=str(DEFAULT_PLAYBOOK), help="Path to sequrity.md")
-    sub = p.add_subparsers(dest="command", required=True)
+    sub = p.add_subparsers(dest="command", required=True, parser_class=SequrityArgumentParser)
 
     sp_prof = sub.add_parser("profile", help="Profile a repository and output its Repo Profile Card")
     sp_prof.add_argument("repo", nargs="?", default=".")
@@ -1575,26 +1891,60 @@ def build_parser() -> argparse.ArgumentParser:
 
     sp_pr = sub.add_parser("pr-bundle", help="Generate a surgical git-diff-scoped PR Gate bundle (~90-97%% context reduction)")
     sp_pr.add_argument("repo", nargs="?", default=".")
-    sp_pr.add_argument("--base", help="Git base ref for diff (defaults to main / origin/main / HEAD~1)")
+    sp_pr.add_argument(
+        "--base",
+        help="Git base ref for the diff. On main/master with no --base, falls back to HEAD~1 and prints a warning",
+    )
     sp_pr.add_argument("--head", default="HEAD", help="Git head ref for diff (default: HEAD)")
     sp_pr.add_argument("--staged", action="store_true", help="Use staged git changes (`git diff --cached`)")
+    sp_pr.add_argument(
+        "--include-untracked",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Also include untracked, non-ignored files in the diff scope (default: false)",
+    )
     sp_pr.add_argument("--files", nargs="+", help="Explicit relative file paths (bypass git diff)")
     sp_pr.add_argument("--include-scan", action="store_true", help="Embed redacted pre-scan leads for changed files")
     sp_pr.add_argument("--out", "-o", help="Output file path (defaults to stdout)")
     _add_routing_flags(sp_pr)
     sp_pr.set_defaults(func=cmd_pr_bundle)
 
-    sp_sc = sub.add_parser("scan", help="Run fast deterministic local security pre-scan (text/JSON/Markdown/SARIF 2.1.0)")
+    sp_sc = sub.add_parser(
+        "scan",
+        help="Run fast deterministic local security pre-scan (text/JSON/Markdown/SARIF 2.1.0)",
+        description="Exit 0 pass, 1 finding at or above --fail-on, 2 inconclusive, 3 usage or infrastructure error.",
+    )
     sp_sc.add_argument("repo", nargs="?", default=".")
     sp_sc.add_argument("--format", choices=["text", "json", "markdown", "sarif"], default="text")
-    sp_sc.add_argument("--fail-on", choices=["P0", "P1", "P2", "P3", "none"], help="Exit rc=1 if any finding is at or above severity")
+    sp_sc.add_argument(
+        "--fail-on",
+        help="Exit 1 if any finding is at or above this severity (P0, P1, P2, P3, or none; case-insensitive). Unknown values exit 3",
+    )
     sp_sc.add_argument("--exclude-tests", action="store_true", help="Skip standard test and fixture paths")
     sp_sc.add_argument("--ignore-rules", help="Comma-separated rule IDs to skip (e.g., SEQ-CI-004,SEQ-IAC-002)")
     sp_sc.add_argument("--only-rules", help="Comma-separated rule IDs to run exclusively")
-    sp_sc.add_argument("--changed-only", action="store_true", help="Scan only git-changed files vs --base")
+    sp_sc.add_argument(
+        "--changed-only",
+        action="store_true",
+        help="Scan only git-changed files vs --base. On main/master with no --base, compare HEAD~1 and warn. 0 files is inconclusive",
+    )
     sp_sc.add_argument("--staged", action="store_true", help="Scan only staged git files")
-    sp_sc.add_argument("--base", help="Git base ref when --changed-only is set")
+    sp_sc.add_argument(
+        "--base",
+        help="Git base ref when --changed-only is set. A base that resolves to the same commit as --head is inconclusive",
+    )
     sp_sc.add_argument("--head", default="HEAD", help="Git head ref when --changed-only is set")
+    sp_sc.add_argument(
+        "--include-untracked",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="With --changed-only/--staged, also scan untracked non-ignored files (default: false)",
+    )
+    sp_sc.add_argument(
+        "--allow-inconclusive",
+        action="store_true",
+        help="Exit 0 when the scan is inconclusive. The report still says INCONCLUSIVE, never PASS",
+    )
     sp_sc.add_argument("--files", nargs="+", help="Scan only explicit relative file paths")
     sp_sc.add_argument("--out", "-o", help="Write report to file instead of stdout")
     sp_sc.set_defaults(func=cmd_scan)
@@ -1634,11 +1984,33 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def _quiet_broken_pipe() -> None:
+    """Exit 0 when the consumer closed stdout (for example `bundle | head`)."""
+    try:
+        sys.stdout.close()
+    except Exception:
+        pass
+    try:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, 1)
+        os.close(devnull)
+    except OSError:
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        parser = build_parser()
+        args = parser.parse_args(argv)
+        return int(args.func(args))
+    except BrokenPipeError:
+        _quiet_broken_pipe()
+        return EXIT_PASS
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except BrokenPipeError:
+        _quiet_broken_pipe()
+        raise SystemExit(EXIT_PASS)
