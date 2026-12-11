@@ -52,6 +52,9 @@ SKIP_FILES = {
     "sequrity_cli.py",
     "validate_sequrity.py",
     "test_sequrity_cli.py",
+    # Inert rule fixtures and planted-defect samples live in this module.
+    # Same basename skip as test_sequrity_cli.py so dogfood scans stay at 0 findings.
+    "test_seen_to_fail.py",
     ".security-ledger.json",
     "engagement_journal.jsonl",
     "package-lock.json",
@@ -61,6 +64,23 @@ SKIP_FILES = {
     "poetry.lock",
     "go.sum",
     "composer.lock",
+}
+# Narrative files of this playbook suite. Profile skips their contents only when
+# the tree is a suite checkout (sequrity.md beside scripts/sequrity_cli.py).
+# They are not added to SKIP_FILES: a target repo's README or action.yml can
+# still carry stack signals and static-scan findings. The validation workflow
+# is still recorded as a workflow (so §3.6 routes) but its step name "Checkout"
+# is not treated as a payments signal. `.gitignore` mentions `.security-ledger.json`,
+# whose name contains the payments token "ledger".
+SELF_DESCRIBING_FILES = {
+    "README.md",
+    "action.yml",
+    ".pre-commit-hooks.yaml",
+    ".pre-commit-config.yaml",
+    ".gitignore",
+}
+SELF_DESCRIBING_PATHS = {
+    ".github/workflows/validate-playbook.yml",
 }
 TEST_PATH_PARTS = {"tests", "test", "__tests__", "spec", "specs", "fixtures", "__fixtures__", "testdata"}
 MAX_SCAN_BYTES = 512_000
@@ -566,6 +586,25 @@ def extract_prompt(parts: dict[str, str], prompt_letter: str) -> str:
     return m.group(1).strip() if m else ""
 
 
+def _is_suite_checkout(root: Path) -> bool:
+    """True when this tree is the playbook suite, not a target repository."""
+    return (root / "sequrity.md").is_file() and (root / "scripts" / "sequrity_cli.py").is_file()
+
+
+def _profile_skips_content(root: Path, rel_posix: str) -> bool:
+    """Skip stack-signal regexes on the suite's own narrative files.
+
+    Static scan does not use this. Other repositories are unaffected.
+    """
+    if not _is_suite_checkout(root):
+        return False
+    if Path(rel_posix).name in SELF_DESCRIBING_FILES:
+        return True
+    if rel_posix == "docs" or rel_posix.startswith("docs/"):
+        return True
+    return rel_posix in SELF_DESCRIBING_PATHS
+
+
 def load_sequrityignore(root: Path) -> list[str]:
     """Load glob patterns from <repo>/.sequrityignore if present."""
     ignore_file = root / ".sequrityignore"
@@ -722,10 +761,13 @@ def scan_repo(
 
     for rel_str, fpath in _iter_safe_repo_files(root, only_files=only_files, ignore_patterns=ignore_patterns):
         fname = fpath.name
-        if fname in MANIFEST_PATTERNS or fname.endswith((".tf", ".graphql", ".graphqls", ".proto", ".csproj", ".sln")) or fname.startswith("Dockerfile"):
-            manifests.append(rel_str)
         if rel_str.startswith(".github/workflows/") or fname in (".gitlab-ci.yml", "Jenkinsfile"):
             workflows.append(rel_str)
+        # Record the suite's own validation workflow, then ignore its prose.
+        if _profile_skips_content(root, rel_str):
+            continue
+        if fname in MANIFEST_PATTERNS or fname.endswith((".tf", ".graphql", ".graphqls", ".proto", ".csproj", ".sln")) or fname.startswith("Dockerfile"):
+            manifests.append(rel_str)
 
         content = _read_safe_text(fpath)
         if content is None:
