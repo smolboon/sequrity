@@ -871,6 +871,30 @@ class TestOutcomeStates(unittest.TestCase):
                 self.assertEqual(rc_pipe, 0, err)
                 self.assertNotIn(b"Traceback", err)
                 self.assertNotIn(b"BrokenPipeError", err)
+                self.assertNotIn(b"Exception ignored", err)
+
+    def test_stdout_flush_broken_pipe_returns_zero_before_shutdown(self) -> None:
+        """Python 3.13+ exits 120 if stdout flush fails during interpreter shutdown.
+
+        write() can succeed into the buffer while flush() raises. main() must
+        catch that flush and return 0, which is what `bundle | head` hit on
+        the Ubuntu 26.04 runner.
+        """
+
+        class _FlushFails(io.RawIOBase):
+            def writable(self) -> bool:
+                return True
+
+            def write(self, b: bytes) -> int:
+                return len(b)
+
+            def flush(self) -> None:
+                raise BrokenPipeError(32, "Broken pipe")
+
+        sink = io.TextIOWrapper(io.BufferedWriter(_FlushFails()), encoding="utf-8")
+        with contextlib.redirect_stdout(sink):
+            rc = cli.main(["explain", "--list"])
+        self.assertEqual(rc, 0)
 
     def test_init_pins_release_sha_and_clears_seq_ci_002(self) -> None:
         src = (ROOT / "scripts" / "sequrity_cli.py").read_text(encoding="utf-8")

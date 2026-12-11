@@ -8,7 +8,7 @@
 - On `main` or `master`, `scan --changed-only` and `pr-gate` with no `--base` compare `HEAD~1` and print a warning. A diff that covers 0 files, or compares a ref to itself, is inconclusive and fails the gate unless `--allow-inconclusive` / `allow-inconclusive: "true"`.
 - `fail-on` is case-insensitive (`p1` = `P1`). Unknown `fail-on` or Action `mode` values exit 3 and do not scan.
 - `bundle --include-scan` labels embedded leads `REVIEW` when no fail threshold is set.
-- `bundle` and `pr-bundle` exit 0 with no traceback when stdout is closed (`bundle | head`).
+- `bundle` and `pr-bundle` exit 0 with no traceback when stdout is closed (`bundle | head`). On Python 3.13+ the stdout flush happens before shutdown, so a closed pipe does not become exit status 120.
 - Unknown `explain` / `slice` ids and other usage errors exit 3 (previously 2), so exit 2 means only inconclusive.
 - `init` pins `uses: smolboon/sequrity@<40-char SHA> # <version>` instead of `@main`.
 

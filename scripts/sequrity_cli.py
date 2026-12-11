@@ -1985,15 +1985,24 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _quiet_broken_pipe() -> None:
-    """Exit 0 when the consumer closed stdout (for example `bundle | head`)."""
+    """Point real stdout at devnull after EPIPE.
+
+    Python 3.13+ turns an ignored ``BrokenPipeError`` while flushing stdout at
+    shutdown into exit status 120. Dup2 first so that flush writes to devnull.
+    Do not close the text stream here: close() flushes back into the dead pipe.
+    Skip the dup when stdout is not fd 1 (unit tests replace it with a wrapper).
+    """
     try:
-        sys.stdout.close()
-    except Exception:
-        pass
+        if sys.stdout.fileno() != 1:
+            return
+    except (AttributeError, OSError, ValueError):
+        return
     try:
         devnull = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull, 1)
-        os.close(devnull)
+        try:
+            os.dup2(devnull, 1)
+        finally:
+            os.close(devnull)
     except OSError:
         pass
 
@@ -2002,7 +2011,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         parser = build_parser()
         args = parser.parse_args(argv)
-        return int(args.func(args))
+        rc = int(args.func(args))
+        # Flush here, not at interpreter shutdown. A consumer that already
+        # exited (`bundle | head`) raises BrokenPipeError on this flush.
+        try:
+            sys.stdout.flush()
+        except BrokenPipeError:
+            _quiet_broken_pipe()
+            return EXIT_PASS
+        return rc
     except BrokenPipeError:
         _quiet_broken_pipe()
         return EXIT_PASS
