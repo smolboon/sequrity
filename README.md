@@ -128,7 +128,7 @@ sequrity_slice 9B.1  # EU & UK GDPR
 
 | Part | Coverage |
 |---|---|
-| **[Part 0](./sequrity.md#part-0-60-second-quickstart--spoon-fed-llm-prompts)** | 60-second quickstart, 6 spoon-fed universal LLM prompts (`A–F`), graceful fallback matrix, composable modes, fail-closed guardrails & **15 Non-Negotiable Code Invariants** |
+| **[Part 0](./sequrity.md#part-0-60-second-quickstart--spoon-fed-llm-prompts)** | 60-second quickstart, 7 spoon-fed universal LLM prompts (`A–G`), graceful fallback matrix, composable modes, fail-closed guardrails & **15 Non-Negotiable Code Invariants** |
 | **[Part 1](./sequrity.md#part-1-phase-0--auto-repo-fingerprinting--adaptive-routing-matrix)** | 1-command Phase 0 repo profiler, live baseline companion, subsection-granular stack router, Two-Stage Tiered Compliance Router & Profile Card |
 | **[Part 2](./sequrity.md#part-2-core-execution-protocol--find-verify-fix--lock)** | 6-phase workflow + **5-Minute STRIDE-Light Threat Model Card**, 7-Question Verification Gate (Web + Source + Smart Contracts), 11 FP traps, secret/HAR/`Location:` + **OpenTelemetry/APM log redaction**, 5-Wave fix order, SARIF/JSON PR contract & `SECURITY.md` starter |
 | **[Part 3](./sequrity.md#part-3-attack-surface-secrets-leaks-shadow-apis-dnstls--supply-chain-hardening)** | Attack surface mapping, ReDoS-tested secret regex catalog (32 patterns), source/bundle leaks, shadow APIs, DNS/TLS + **PQC (FIPS 203/204/205)**, SHA-pinned CI/CD & SBOM supply chain |
