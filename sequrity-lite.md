@@ -46,7 +46,7 @@ List only verified P0–P3 items with exact file:line, root cause, copy-paste cl
 12. **Smart-Contract CEI, Access & Oracle Guards:** Reentrancy guards + CEI across sibling paths, Timelock-gated UUPS + `_disableInitializers()`, staleness + L2 sequencer checks on price oracles (`§8.3`).
 13. **Modern Crypto, OTel Redaction & Privacy-by-Design:** TLS 1.2+/1.3 + `AES-256-GCM` (FIPS 140-3 where regulated; plan PQC `FIPS 203/204`) + Argon2id; scrub PII/PAN/ePHI/JWTs from logs, OTel spans & APM breadcrumbs; honor `Sec-GPC: 1` (`§2.5`, `§3.5`, `§4.4`, `§9B.0`).
 14. **Audit Log vs. Telemetry Split:** Tokenize user IDs so legally mandated security audit logs (`12mo–7yr`) survive short operational PII retention TTLs (`90d–1yr`) (`§9A.0`, `§9B.0`).
-15. **Regression Lock-In:** Every fixed bug ships with a failing-before / passing-after unit, integration, `forge`, or Semgrep test (`§2.1`, `§5.10`).
+15. **Regression Lock-In:** Every fixed bug ships with a regression test seen failing on the unfixed code (or a planted defect) and passing after the fix (`§2.1`, `§2.8`, `§5.10`).
 
 ---
 
@@ -63,6 +63,8 @@ List: (1) **Crown Jewels** (PII, funds/ledger, signing keys, admin RPCs, LLM too
 5. **Novel / Unintended?** Not documented behavior, accepted-risk ADR, or neutralized by upstream guard.
 6. **Beyond "Technically Possible"?** Concrete victim data/state/execution/OOB proof — not bare `200`, `alert(1)`, or DNS-only.
 7. **Not Hygiene-Only?** Missing headers/banners/introspection alone = P3 Hardening (unless chained end-to-end or statutory P1).
+
+**Seen-to-fail evidence (`§2.3`, `§2.8`):** A regression test must be seen failing on unfixed code (or a planted defect) and passing after the fix. A seeded test that fails, shrinks to a minimal case, and replays identically twice is **one** technique and satisfies reproduced ≥2× (`verification_mode: deterministic-replay`); P0/P1 still need a second technique. A gate that checked 0 items, or was never seen to fail, closes `blocked`/`inconclusive`, never pass. Without a property/model-test library, use the stdlib seeded loop and tag `verification_mode: seeded-local-test`.
 
 ### 11 False-Positive Traps (Kill Noise Immediately)
 1. **Layer-Ordering Auth Trap:** Malformed `{` returning `400` before `401` is global body parsing — re-test with valid `{}` (`401` = KILL).
@@ -131,4 +133,4 @@ List: (1) **Crown Jewels** (PII, funds/ledger, signing keys, admin RPCs, LLM too
 
 ## 6. Attribution & License
 
-Condensed from [`sequrity.md`](./sequrity.md) (`smolboon/sequrity`), adapted from [`elementalsouls/Claude-BugHunter`](https://github.com/elementalsouls/Claude-BugHunter) (Sachin Sharma — MIT / CC BY 4.0) and [`Sushegaad/Claude-Skills-Governance-Risk-and-Compliance`](https://github.com/Sushegaad/Claude-Skills-Governance-Risk-and-Compliance) (Hemant Naik — MIT). Authorized defensive use only; not legal counsel.
+Condensed from [`sequrity.md`](./sequrity.md) (`smolboon/sequrity`), adapted from [`elementalsouls/Claude-BugHunter`](https://github.com/elementalsouls/Claude-BugHunter) (Sachin Sharma — MIT / CC BY 4.0) and [`Sushegaad/Claude-Skills-Governance-Risk-and-Compliance`](https://github.com/Sushegaad/Claude-Skills-Governance-Risk-and-Compliance) (Hemant Naik — MIT), with testing methodology inspired by a third source: [`tear`](https://github.com/anomalyco/tear/tree/0ec1fd4) by Anomaly (**MIT**, Copyright (c) 2026 Anomaly, commit `0ec1fd4`). §2.8 paraphrases tear's testing principles; no tear code is vendored, and tear is optional tooling, not a dependency. tear is developed by the team behind OpenCode. Authorized defensive use only; not legal counsel.

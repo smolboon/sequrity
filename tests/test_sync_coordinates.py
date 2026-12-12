@@ -21,6 +21,18 @@ def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True)
 
 
+def _slicing_range(text: str, anchor_prefix: str) -> tuple[int, int]:
+    """Return the slicing-index ``Lstart–Lend`` for a Part anchor."""
+    import re
+
+    for line in text.splitlines():
+        if f"(#{anchor_prefix}" in line and " KB" in line:
+            match = re.search(r"`L(\d+)\u2013L(\d+)`", line)
+            if match:
+                return int(match.group(1)), int(match.group(2))
+    raise AssertionError(f"missing slicing range for {anchor_prefix}")
+
+
 class TestSyncCoordinates(unittest.TestCase):
     def test_head_playbook_matches_regenerated_coordinates(self) -> None:
         text = PLAYBOOK.read_text(encoding="utf-8")
@@ -51,8 +63,9 @@ class TestSyncCoordinates(unittest.TestCase):
     def test_end_only_drift_fails_sync_but_not_start_check(self) -> None:
         """Check #3 ignores a wrong end line. --check must still fail, and --write restores it."""
         text = PLAYBOOK.read_text(encoding="utf-8")
-        old = "`L191\u2013L372`"
-        tampered = text.replace(old, "`L191\u2013L373`", 1)
+        start, end = _slicing_range(text, "part-0-")
+        old = f"`L{start}\u2013L{end}`"
+        tampered = text.replace(old, f"`L{start}\u2013L{end + 1}`", 1)
         self.assertNotEqual(tampered, text)
         start_errors, _count = validate.stale_coordinate_errors(tampered.splitlines())
         self.assertEqual(start_errors, [])
@@ -114,16 +127,19 @@ class TestSyncCoordinates(unittest.TestCase):
                     return line
             raise AssertionError(f"missing slicing row {anchor_prefix}")
 
-        original_p0 = part_row(PLAYBOOK.read_text(encoding="utf-8"), "part-0-")
+        original = PLAYBOOK.read_text(encoding="utf-8")
+        original_p0 = part_row(original, "part-0-")
         fixed_p0 = part_row(new, "part-0-")
-        self.assertIn("`L191\u2013", fixed_p0)
-        self.assertNotIn("`L191\u2013L372`", fixed_p0)
+        start, end = _slicing_range(original, "part-0-")
+        p1_start, _p1_end = _slicing_range(original, "part-1-")
+        self.assertIn(f"`L{start}\u2013", fixed_p0)
+        self.assertNotIn(f"`L{start}\u2013L{end}`", fixed_p0)
         self.assertNotEqual(
             validate_kb(original_p0),
             validate_kb(fixed_p0),
         )
         fixed_p1 = part_row(new, "part-1-")
-        self.assertIn("`L416\u2013", fixed_p1)
+        self.assertIn(f"`L{p1_start + 40}\u2013", fixed_p1)
         start_errors, _count = validate.stale_coordinate_errors(new.splitlines())
         self.assertEqual(start_errors, [])
 
