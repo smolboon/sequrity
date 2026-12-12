@@ -26,6 +26,17 @@ Pass candidates through Section 3 (7Q Gate + 11 FP Traps). Emit:
 List only verified P0–P3 items with exact file:line, root cause, copy-paste class fix, and required negative unit test.
 ```
 
+### State and Concurrency Invariant Hunt
+```text
+Read sequrity-lite.md. Mode: repo-hardening | Scope: targeted | Checkpoint: confirm-plan.
+Read only this repository. List state machines and shared resources. Do not contact a host you do not own.
+1. Write 1–2 named invariants on the real component (conservation, at-most-once, monotonic, fail-closed). Do not re-implement it.
+2. Per §2.8: one seeded test, 2–4 actions, ≤12 steps, domains 0..10, injected clock/ids/random. Overlap uses rounds of 2–3.
+3. Plant a defect in a scratch copy, confirm the check fails, record seed and replay in the §2.6 ledger `repro` field, revert, and replay twice. Never commit the plant.
+4. Report pass, finding, inconclusive, or error. Stop after pass 1. Confirm impact on your own staging public surface before severity.
+```
+One example → unit test; no history → property test; sequence or overlap → model test of the real component. Stand in only at the network boundary. A check that passes with and without the plant is not evidence. `inconclusive` is not a pass.
+
 **Operating Guardrails:** Assess only owned/authorized repos · Never fabricate line numbers, CVEs, or tool outputs · Zero speculative hedging (`"could potentially"`) · Confirm before dropping DB tables, rotating live keys, or breaking active sessions · Preserve passing tests.
 
 ---
