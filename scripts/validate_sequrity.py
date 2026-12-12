@@ -16,6 +16,7 @@ Verifies:
 12. CLI 100% security + 36/36 GRC routing coverage & 0-finding repo self-scan dogfooding
 13. Reusable action.yml & .pre-commit-hooks.yaml YAML, bash syntax, executable check, and zero input shell-interpolation audit
 14. All 25 CLI static pre-scanner rules map to real sequrity.md modules and pass 20 KB ReDoS latency (<50ms)
+15. Part 10.1 lists §4.10 and §8.3, and every scan-rule control tag is an ID that row actually names for the rule's module
 """
 from __future__ import annotations
 
@@ -420,6 +421,324 @@ def verify_cli_routing_rules_and_self_scan(modules: dict[str, str], errors: list
     return len(catalog), max_scan_ms
 
 
+# Part 10.1 is the source of truth for which control IDs a module claims.
+# A rule tag matches only when that exact ID (ranges expanded) appears in a
+# cross-walk row whose section list includes the rule's module. A parent ID
+# does not grant its children, and a child ID does not satisfy a parent.
+_DASH = r"[\u2013\u2014-]"
+_FW_RE = re.compile(
+    r"NIST\s+SP\s+800-53|NIST\s+800-53|NIST\s+CSF|NIST\s+AI\s+RMF|"
+    r"ISO/IEC\s*27001|ISO\s*27001|ISO\s*27701|ISO\s*42001|SOC\s*2|"
+    r"FedRAMP|EU\s+AI\s+Act|EU\s+CRA|EU\s+CSRD|AU\s+ISM|VN\s+Decree(?:\s+356)?|"
+    r"NZISM|UK\s+CE|HIPAA|GDPR|CCPA|DPDPA|LGPD|PCI|DORA|SWIFT|NIS2|ITAR|"
+    r"\bEAR\b|TSA|TISAX|TPRM|CMMC|SOX|WCAG|\bCIS\b|SLSA|OWASP|\bCRA\b",
+    re.IGNORECASE,
+)
+_FW_CANON = {
+    "nist sp 800-53": "NIST-800-53",
+    "nist 800-53": "NIST-800-53",
+    "nist csf": "NIST-CSF",
+    "nist ai rmf": "NIST-AI",
+    "iso/iec 27001": "ISO27001",
+    "iso 27001": "ISO27001",
+    "iso 27701": "ISO27701",
+    "iso 42001": "ISO42001",
+    "soc 2": "SOC2",
+    "soc2": "SOC2",
+    "fedramp": "FedRAMP",
+    "eu ai act": "EU-AI-Act",
+    "eu cra": "CRA",
+    "eu csrd": "CSRD",
+    "au ism": "AU-ISM",
+    "vn decree": "VN-PDPL",
+    "vn decree 356": "VN-PDPL",
+    "nzism": "NZISM",
+    "uk ce": "UK-CE",
+    "hipaa": "HIPAA",
+    "gdpr": "GDPR",
+    "ccpa": "CCPA",
+    "dpdpa": "DPDPA",
+    "lgpd": "LGPD",
+    "pci": "PCI",
+    "dora": "DORA",
+    "swift": "SWIFT",
+    "nis2": "NIS2",
+    "itar": "ITAR",
+    "ear": "EAR",
+    "tsa": "TSA",
+    "tisax": "TISAX",
+    "tprm": "TPRM",
+    "cmmc": "CMMC",
+    "sox": "SOX",
+    "wcag": "WCAG",
+    "cis": "CIS",
+    "slsa": "SLSA",
+    "owasp": "OWASP",
+    "cra": "CRA",
+}
+_RULE_FW = {
+    "soc2": "SOC2",
+    "iso27001": "ISO27001",
+    "pci": "PCI",
+    "owasp": "OWASP",
+    "iso42001": "ISO42001",
+    "cra": "CRA",
+    "eu-ai-act": "EU-AI-Act",
+    "nist-csf": "NIST-CSF",
+    "nist-800-53": "NIST-800-53",
+    "nist-ai": "NIST-AI",
+    "cis": "CIS",
+    "slsa": "SLSA",
+    "gdpr": "GDPR",
+    "swift": "SWIFT",
+    "dora": "DORA",
+    "hipaa": "HIPAA",
+    "fedramp": "FedRAMP",
+    "cmmc": "CMMC",
+    "sox": "SOX",
+    "nis2": "NIS2",
+    "itar": "ITAR",
+    "ear": "EAR",
+    "au-ism": "AU-ISM",
+}
+_CROSSWALK_REQUIRED = ("4.10", "8.3")
+
+
+def canon_id(value: str) -> str:
+    text = value.strip().lower().replace("\u2013", "-").replace("\u2014", "-")
+    return re.sub(r"\s+", "", text)
+
+
+def _canon_fw_name(raw: str) -> str:
+    key = re.sub(r"\s+", " ", raw.strip().lower())
+    return _FW_CANON.get(key, raw.strip())
+
+
+def _bounded_ints(start: int, end: int) -> list[int] | None:
+    if end < start or end - start > 40:
+        return None
+    return list(range(start, end + 1))
+
+
+def _split_top_slashes(token: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in token:
+        if ch == "(":
+            depth += 1
+            buf.append(ch)
+        elif ch == ")":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif ch == "/" and depth == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _expand_piece(piece: str, art: bool, annex: str | None) -> tuple[list[str], bool, str | None]:
+    token = piece.strip()
+    if not token:
+        return [], art, annex
+    # Incident-clock parentheticals (`72h`, `14d`, `1mo`) are not control IDs.
+    if re.fullmatch(r"\d+(?:\.\d+)?(?:h|d|mo|bd)", token, re.IGNORECASE):
+        return [], art, annex
+    if re.fullmatch(rf"\d+\s*{_DASH}\s*\d+d", token, re.IGNORECASE):
+        return [], art, annex
+    match = re.fullmatch(rf"A\.(\d+)\s*{_DASH}\s*A\.(\d+)", token, re.IGNORECASE)
+    if match:
+        nums = _bounded_ints(int(match.group(1)), int(match.group(2)))
+        if nums:
+            return [f"A.{n}" for n in nums], False, None
+    match = re.fullmatch(rf"(A\.\d+)\.(\d+)\s*{_DASH}\s*(\d+)", token, re.IGNORECASE)
+    if match:
+        nums = _bounded_ints(int(match.group(2)), int(match.group(3)))
+        if nums:
+            return [f"{match.group(1)}.{n}" for n in nums], False, None
+    match = re.fullmatch(rf"([A-Z]+)(\d+)\.(\d+)\s*{_DASH}\s*(\d+)\.(\d+)", token)
+    if match and match.group(2) == match.group(4):
+        nums = _bounded_ints(int(match.group(3)), int(match.group(5)))
+        if nums:
+            return [f"{match.group(1)}{match.group(2)}.{n}" for n in nums], False, None
+    match = re.fullmatch(rf"([A-Za-z]+)-(\d+)\s*{_DASH}\s*(\d+)", token)
+    if match:
+        nums = _bounded_ints(int(match.group(2)), int(match.group(3)))
+        if nums:
+            return [f"{match.group(1)}-{n}" for n in nums], False, None
+    match = re.fullmatch(rf"Art\.\s*(\d+)\s*{_DASH}\s*(\d+)", token, re.IGNORECASE)
+    if match:
+        nums = _bounded_ints(int(match.group(1)), int(match.group(2)))
+        if nums:
+            return [f"Art.{n}" for n in nums], True, None
+    match = re.fullmatch(rf"(\d+)\s*{_DASH}\s*(\d+)", token)
+    if match and art:
+        nums = _bounded_ints(int(match.group(1)), int(match.group(2)))
+        if nums:
+            return [f"Art.{n}" for n in nums], True, annex
+    match = re.fullmatch(r"(\d+)", token)
+    if match and art:
+        return [f"Art.{match.group(1)}"], True, annex
+    match = re.fullmatch(r"\((\d+)\)", token)
+    if match and annex:
+        return [f"{annex}({match.group(1)})"], art, annex
+    match = re.fullmatch(r"(Annex\s+I(?:\.[IVX]+)+)(\([^)]+\))?", token, re.IGNORECASE)
+    if match:
+        base = re.sub(r"\s+", " ", match.group(1))
+        return [f"{base}{match.group(2) or ''}"], False, base
+    match = re.fullmatch(r"Art\.\s*(\d+(?:\([^)]+\))*)", token, re.IGNORECASE)
+    if match:
+        return [f"Art.{match.group(1).replace(' ', '')}"], True, None
+    return [re.sub(r"\s+", " ", token)], False, None
+
+
+def _ids_in_span(span: str) -> list[str]:
+    groups = re.findall(r"`([^`]+)`", span)
+    if not groups:
+        return []
+    pieces: list[str] = []
+    for group in groups:
+        pieces.extend(_split_top_slashes(group))
+    found: list[str] = []
+    art = False
+    annex: str | None = None
+    for piece in pieces:
+        ids, art, annex = _expand_piece(piece, art, annex)
+        found.extend(ids)
+    return found
+
+
+def _claims_in_cell(cell: str) -> set[tuple[str, str]]:
+    hits = list(_FW_RE.finditer(cell))
+    claims: set[tuple[str, str]] = set()
+    for index, hit in enumerate(hits):
+        framework = _canon_fw_name(hit.group(0))
+        end = hits[index + 1].start() if index + 1 < len(hits) else len(cell)
+        ids = _ids_in_span(cell[hit.end() : end])
+        if ids:
+            claims.update((framework, cid) for cid in ids)
+        else:
+            claims.add((framework, "*"))
+    return claims
+
+
+def _modules_in_cell(cell: str) -> list[str]:
+    found: list[str] = []
+    pattern = re.compile(rf"§(\d+)\.(\d+)(?:\s*{_DASH}\s*(?:(\d+)\.)?(\d+))?")
+    for match in pattern.finditer(cell):
+        major = int(match.group(1))
+        start = int(match.group(2))
+        end_s = match.group(4)
+        if end_s is None:
+            found.append(f"{major}.{start}")
+            continue
+        end_major = match.group(3)
+        if end_major is not None and int(end_major) != major:
+            continue
+        nums = _bounded_ints(start, int(end_s))
+        if not nums:
+            continue
+        found.extend(f"{major}.{n}" for n in nums)
+    return found
+
+
+def _crosswalk_rows(text: str) -> list[list[str]]:
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("### 10.1 ")), None)
+    if start is None:
+        return []
+    rows: list[list[str]] = []
+    for line in lines[start + 1 :]:
+        if line.startswith("| **"):
+            rows.append([cell.strip() for cell in line.strip().strip("|").split("|")])
+        elif rows:
+            break
+    return rows
+
+
+def parse_crosswalk(text: str) -> tuple[dict[str, set[tuple[str, str]]], list[str]]:
+    """Map each playbook module to the control IDs Part 10.1 names for it.
+
+    ``(\"FRAMEWORK\", \"*\")`` means the row names that framework with no control ID.
+    """
+    rows = _crosswalk_rows(text)
+    if not rows:
+        return {}, ["Part 10.1 cross-walk table was not found"]
+    errors: list[str] = []
+    claims: dict[str, set[tuple[str, str]]] = {}
+    for cells in rows:
+        if len(cells) != 6:
+            label = cells[0][:60] if cells else "(empty)"
+            errors.append(f"Part 10.1 cross-walk row has {len(cells)} cells, expected 6: {label}")
+            continue
+        modules = _modules_in_cell(cells[1])
+        if not modules:
+            errors.append(f"Part 10.1 cross-walk row has no § sections: {cells[0][:60]}")
+            continue
+        cell_claims: set[tuple[str, str]] = set()
+        for cell in cells[2:5]:
+            cell_claims.update(_claims_in_cell(cell))
+        for module in modules:
+            claims.setdefault(module, set()).update(cell_claims)
+    return claims, errors
+
+
+def parse_rule_control_tags(controls: str) -> list[tuple[str, str]]:
+    tags: list[tuple[str, str]] = []
+    for part in re.split(r"\s*\|\s*", controls.strip()):
+        if not part:
+            continue
+        if ":" in part:
+            framework, cid = part.split(":", 1)
+            key = framework.strip().lower()
+            tags.append((_RULE_FW.get(key, framework.strip()), cid.strip()))
+        else:
+            key = part.strip().lower()
+            tags.append((_RULE_FW.get(key, part.strip()), ""))
+    return tags
+
+
+def tag_is_claimed(framework: str, cid: str, claimed: set[tuple[str, str]]) -> bool:
+    if cid == "":
+        return any(got_fw == framework and got_id == "*" for got_fw, got_id in claimed)
+    want = canon_id(cid)
+    return any(got_fw == framework and got_id != "*" and canon_id(got_id) == want for got_fw, got_id in claimed)
+
+
+def _format_tag(framework: str, cid: str) -> str:
+    return framework if not cid else f"{framework}:{cid}"
+
+
+def control_tag_mismatches(playbook_text: str, catalog: dict[str, dict[str, object]]) -> list[str]:
+    """Fail when §4.10 or §8.3 is absent, or a rule tag is not in its module's cross-walk claims."""
+    claims, errors = parse_crosswalk(playbook_text)
+    if not claims and errors:
+        return errors
+    found = list(errors)
+    for module in _CROSSWALK_REQUIRED:
+        concrete = {item for item in claims.get(module, set()) if item[1] != "*"}
+        if not concrete:
+            found.append(f"Part 10.1 cross-walk does not cover §{module}")
+    for rule_id in sorted(catalog):
+        meta = catalog[rule_id]
+        module = str(meta.get("module", ""))
+        owned = claims.get(module)
+        for framework, cid in parse_rule_control_tags(str(meta.get("controls", ""))):
+            shown = _format_tag(framework, cid)
+            if owned is None:
+                found.append(
+                    f"{rule_id} §{module} tag {shown} is not claimed by the Part 10.1 cross-walk (module not listed)"
+                )
+            elif not tag_is_claimed(framework, cid, owned):
+                found.append(f"{rule_id} §{module} tag {shown} is not claimed by the Part 10.1 cross-walk")
+    return found
+
+
 def main() -> int:
     errors: list[str] = []
     txt = DOC.read_text(encoding="utf-8")
@@ -597,6 +916,9 @@ def main() -> int:
 
     # 12 & 14. CLI 100% routing coverage, all 25 rules verified, ReDoS check & repo self-scan dogfooding
     scan_rules_count, max_scan_ms = verify_cli_routing_rules_and_self_scan(modules, errors)
+
+    # 15. §4.10 / §8.3 are in the Part 10.1 cross-walk, and rule tags are a subset of that module's claims
+    errors.extend(control_tag_mismatches(txt, cli.get_all_rule_catalog()))
 
     # 13. Reusable action.yml & .pre-commit-hooks.yaml security & syntax audit
     integrations_checked = verify_action_and_precommit(errors)
