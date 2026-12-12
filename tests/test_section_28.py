@@ -69,6 +69,40 @@ class TestSection28(unittest.TestCase):
         errors = validate.section_28_errors(removed)
         self.assertTrue(any("missing" in msg for msg in errors), errors)
 
+    def test_lockin_modules_reference_section_28(self) -> None:
+        _parts, modules = cli.parse_playbook_sections(PLAYBOOK)
+        required = {
+            "4.10": ("no-privilege-after-downgrade", "otp-claimed-once"),
+            "6.7": ("paid-conserved", "idempotent-retry", "paid_total == sum(captures) - sum(refunds)"),
+            "6.8": ("claimed-once", "balance-exact", "replay command"),
+            "6.9": ("fail-closed", "atomic"),
+        }
+        for module_id in validate.LOCKIN_SECTION_28_IDS:
+            body = modules[module_id]
+            self.assertEqual(validate.lockin_section_28_ref_errors(module_id, body), [])
+            self.assertIn("inconclusive", body)
+            self.assertIn("replay", body)
+            self.assertIn("plant", body.lower())
+            for phrase in required[module_id]:
+                self.assertIn(phrase, body, module_id)
+        self.assertNotIn("20 simultaneous", modules["6.8"])
+        self.assertNotIn("20 concurrent valid OTPs", modules["4.10"])
+        self.assertNotIn("fault-injected auth-store", modules["6.9"])
+
+    def test_planted_missing_section_28_ref_is_seen_to_fail(self) -> None:
+        """Dropping §2.8 from a scratch copy of each lock-in module must fail."""
+        _parts, modules = cli.parse_playbook_sections(PLAYBOOK)
+        for module_id in validate.LOCKIN_SECTION_28_IDS:
+            clean = modules[module_id]
+            self.assertEqual(validate.lockin_section_28_ref_errors(module_id, clean), [])
+            planted = clean.replace("§2.8", "§9.9")
+            self.assertNotIn("§2.8", planted)
+            errors = validate.lockin_section_28_ref_errors(module_id, planted)
+            self.assertTrue(errors, module_id)
+            self.assertTrue(any("does not reference §2.8" in msg for msg in errors), errors)
+            # The planted copy is not the playbook. The clean module still passes.
+            self.assertEqual(validate.lockin_section_28_ref_errors(module_id, clean), [])
+
 
 def _slice(section_id: str) -> tuple[int, str, str]:
     import contextlib
