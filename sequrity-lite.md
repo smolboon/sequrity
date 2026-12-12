@@ -56,13 +56,19 @@ List only verified P0–P3 items with exact file:line, root cause, copy-paste cl
 List: (1) **Crown Jewels** (PII, funds/ledger, signing keys, admin RPCs, LLM tools), (2) **Trust Boundaries** (Browser→API, Webhook→Worker, Tenant A→DB/Vector, User Doc→LLM→Tool, External PR→CI), (3) **Top-3 STRIDE Threats** (**S**poofing, **T**ampering, **R**epudiation, **I**nfo Disclosure, **D**oS, **E**levation).
 
 ### The 7-Question Gate (Run in Order — One Fail = KILL or DOWNGRADE)
-1. **Real Exploit Now?** Concrete reachable attacker-controlled source→sink, live HTTP PoC, or `forge test -vvvv` balance delta.
+1. **Real Effect Now?** Concrete reachable untrusted source→sink, a re-runnable request with the observed response, or `forge test -vvvv` showing an invariant delta. Controls use the benign probes below.
 2. **Real Impact?** ATO, RCE, PII/secret exfil, fund loss, priv-esc, or statutory compliance blocker (if compliance overlay on).
 3. **In-Scope Asset?** Deployed/shipped code or authorized target (not tests, mocks, or third-party SaaS).
 4. **Realistic Privilege?** Crosses a trust boundary without already holding equivalent admin/root privilege.
 5. **Novel / Unintended?** Not documented behavior, accepted-risk ADR, or neutralized by upstream guard.
-6. **Beyond "Technically Possible"?** Concrete victim data/state/execution/OOB proof — not bare `200`, `alert(1)`, or DNS-only.
+6. **Beyond "Technically Possible"?** An effect you can re-run (private data the caller must not see, a state change, or a control log). A bare `200` or a name-lookup alone is a fail.
 7. **Not Hygiene-Only?** Missing headers/banners/introspection alone = P3 Hardening (unless chained end-to-end or statutory P1).
+
+### Edge, Request-Rate & Canonicalization Controls
+Verify these controls on a staging host you own. Use two independent techniques (the HTTP status you observe, plus the control's log or exported configuration). One technique is a fail. Record UTC time, staging URL, rule or limit id, mode, status sequence, and the log or metric id.
+
+- **Edge rule:** Configure **block mode** and turn logging on. Normalization runs before the match. Probe with a harmless marker on the documented staging path, then once more with the documented canonical form of that path. **Pass:** both probes are denied, the log names the rule and the canonical string, and the configuration export agrees. **Fail:** count-only mode, an allowed request, or a log that shows a raw non-canonical string.
+- **Request-rate control:** Configure N requests per window keyed by the server-side account. Send N ordinary `GET` or `HEAD` requests, then one more. **Pass:** request N+1 returns `429` with `Retry-After` on two clients, and one request succeeds after the window. **Fail:** N+1 still succeeds, or the limit follows a client-supplied header.
 
 ### 11 False-Positive Traps (Kill Noise Immediately)
 1. **Layer-Ordering Auth Trap:** Malformed `{` returning `400` before `401` is global body parsing — re-test with valid `{}` (`401` = KILL).
@@ -80,7 +86,7 @@ List: (1) **Crown Jewels** (PII, funds/ledger, signing keys, admin RPCs, LLM too
 ### Severity & 5-Wave Fix Order
 - **P0 (Stop-Ship `<24h`):** Unauth RCE, ATO, SQLi/NoSQLi dump, SSRF→IMDS/IAM, CI secret exfil from PR, Web3 TVL drain.
 - **P1 (High `<7d`):** Cross-tenant IDOR/BOLA, priv-esc, stored XSS, financial/TOCTOU race, cross-tenant RAG leak, statutory compliance blocker.
-- **P2 (Medium `<30d`):** Scoped IDOR, reflected/DOM XSS, CSRF on sensitive action, confirmed rate-limit bypass.
+- **P2 (Medium `<30d`):** Scoped IDOR, reflected/DOM XSS, CSRF on sensitive action, request-rate control that fails its benign probe.
 - **P3 (Low `<90d`):** Defense-in-depth headers, banners, hygiene.
 - **Fix Waves:** **Wave 0** Containment (revoke leaked secrets, lock CI/public buckets) → **Wave 1** Shared Auth/Middleware/Proxy → **Wave 2** Data/ORM/RLS/Ledger/Solidity → **Wave 3** Logic/Client/AI/Workers → **Wave 4** Compliance Docs & CI Regression Gates.
 
