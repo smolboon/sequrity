@@ -16,6 +16,7 @@ Verifies:
 12. CLI 100% security + 36/36 GRC routing coverage & 0-finding repo self-scan dogfooding
 13. Reusable action.yml & .pre-commit-hooks.yaml YAML, bash syntax, executable check, and zero input shell-interpolation audit
 14. All 25 CLI static pre-scanner rules map to real sequrity.md modules and pass 20 KB ReDoS latency (<50ms)
+15. §2.8 exists, stays inside 6 KB / 1,500 tokens, and contains no Controls line
 """
 from __future__ import annotations
 
@@ -123,6 +124,35 @@ def rg_line_has_nested_alternate(line: str) -> bool:
         if _NESTED_ALT_RE.search(glob):
             return True
     return False
+
+
+_CONTROLS_LINE_RE = re.compile(r"(?im)^[ \t]*(?:>[ \t]*)?\**[ \t]*Controls[ \t]*:")
+_OFFENSIVE_28_RE = re.compile(r"\b(exploit|payload|attack)\b", re.IGNORECASE)
+
+
+def section_28_errors(module_text: str | None) -> list[str]:
+    """§2.8 must exist, stay inside its budget, and carry no Controls line.
+
+    A Controls line would be a new compliance-coverage claim. Part 2 modules
+    do not carry one, and §2.8 must not add one.
+    """
+    if not module_text or not module_text.lstrip().startswith("### 2.8 "):
+        return ["§2.8 is missing (expected a '### 2.8 ' heading)"]
+    errors: list[str] = []
+    if _CONTROLS_LINE_RE.search(module_text):
+        errors.append("§2.8 contains a Controls line; do not add a compliance-control claim")
+    nbytes = len(module_text.encode("utf-8"))
+    tokens = nbytes // 4
+    if nbytes > 6 * 1024 or tokens > 1500:
+        errors.append(f"§2.8 exceeds budget ({nbytes} B / ~{tokens} tok; cap 6144 B / 1500 tok)")
+    hit = _OFFENSIVE_28_RE.search(module_text)
+    if hit:
+        errors.append(f"§2.8 contains disallowed wording {hit.group(0)!r}")
+    if "random.Random" not in module_text:
+        errors.append("§2.8 is missing the stdlib seeded-loop template (random.Random)")
+    if any(line.strip().startswith("rg ") for line in module_text.splitlines()):
+        errors.append("§2.8 must not contain rg commands")
+    return errors
 
 
 def ripgrep_version() -> str:
@@ -546,6 +576,7 @@ def main() -> int:
 
     # 6. Exhaustive `sequrity_slice` verification across ALL Parts & ALL H3 modules
     parts, modules = cli.parse_playbook_sections(DOC)
+    errors.extend(section_28_errors(modules.get("2.8")))
     slice_defs = [l.strip() for l in lines if l.strip().startswith("sequrity_slice()")]
     slices_verified = 0
     if not slice_defs:

@@ -38,7 +38,8 @@ class TestPlaybookParser(unittest.TestCase):
     def test_expected_part_and_module_counts(self) -> None:
         expected_parts = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9A", "9B", "9C", "10"]
         self.assertEqual(list(self.parts.keys()), expected_parts)
-        self.assertGreaterEqual(len(self.modules), 116)
+        self.assertGreaterEqual(len(self.modules), 117)
+        self.assertIn("2.8", self.modules)
         self.assertIn("7.14", self.modules)
         self.assertIn("7.15", self.modules)
 

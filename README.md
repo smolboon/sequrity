@@ -157,19 +157,20 @@ python3 scripts/sequrity_cli.py scan . --format text --fail-on P2
 
 Verified automatically on every push and PR:
 - **Exact Line Coordinates, Links & `§` Cross-References:** 100% valid internal `#anchor` links (`0` broken), exact `L###–L###` coordinates on every Part & `###` module (`scripts/sync_coordinates.py --check` fails if a heading edit leaves the TOC or slicing index stale), and 100% valid prose `§X.Y` cross-references across `sequrity.md` & `sequrity-lite.md`
-- **Exhaustive Shell Slicer Proof:** `sequrity_slice` extracted directly from `sequrity.md` and verified line-for-line across all **129/129** sections (`13` Parts + `116` modules, `0` truncated/unbalanced fences)
+- **Exhaustive Shell Slicer Proof:** `sequrity_slice` extracted directly from `sequrity.md` and verified line-for-line across all **130/130** sections (`13` Parts + `117` modules, `0` truncated/unbalanced fences)
 - **Live `§3.2` Secret Regex & `25`-Rule Pre-Scanner ReDoS Benchmarks:** all **32** `§3.2` patterns + all **25** CLI static pre-scanner rules mapped to real `sequrity.md` modules, tested against synthetic positives/negatives (incl. safe `yaml.SafeLoader`/`torch weights_only=True`/hardened `Dockerfile`/explicit CORS zero-FP proofs), and verified `<50ms` (actual `<1ms`) on 20 KB minified-JS input
 - **Code, Config & Live `rg` Execution:** 100% syntax pass across all `bash`/`python`/`yaml`/`json`/`xml` blocks + live piped-stdin `rg` commands (`0` `rc=2`, `0` self-hits). Command examples stay valid on ripgrep 14 and 15 (no nested brace globs; CI prints `rg --version`)
-- **100% CLI Routing, SARIF 2.1.0, Action & Pre-Commit Self-Audit:** 100% reachability of all security modules & all 36 GRC frameworks, **42** stdlib unit tests (5 repo archetypes, real `git diff` `pr-bundle`, secret redaction, SARIF 2.1.0, `.sequrityignore`/`--exclude-tests`, `explain`/`init`, `action.yml` end-to-end simulation, symlink/self-contamination & `--help` guards, TOC coordinate sync, ripgrep 14 glob guard), zero `${{ }}` shell interpolation in `action.yml`, executable `.pre-commit-hooks.yaml`, and live `uses: ./` Action dogfooding
+- **100% CLI Routing, SARIF 2.1.0, Action & Pre-Commit Self-Audit:** 100% reachability of all security modules & all 36 GRC frameworks, **46** stdlib unit tests (5 repo archetypes, real `git diff` `pr-bundle`, secret redaction, SARIF 2.1.0, `.sequrityignore`/`--exclude-tests`, `explain`/`init`, `action.yml` end-to-end simulation, symlink/self-contamination & `--help` guards, TOC coordinate sync, ripgrep 14 glob guard, §2.8 seen-to-fail), zero `${{ }}` shell interpolation in `action.yml`, executable `.pre-commit-hooks.yaml`, and live `uses: ./` Action dogfooding
 
 ---
 
 ## Attribution & License
 
-This repository synthesizes and adapts two open-source projects into a unified defensive, LLM-agnostic handbook suite:
+This repository synthesizes and adapts two open-source projects into a unified defensive, LLM-agnostic handbook suite, with testing methodology inspired by a third:
 
 1. **[`elementalsouls/Claude-BugHunter`](https://github.com/elementalsouls/Claude-BugHunter)** by **Sachin Sharma (ElementalSoul)** — Code under **MIT**, methodology/content under **CC BY 4.0** (incorporating vendored foundations from [`shuvonsec/claude-bug-bounty`](https://github.com/shuvonsec/claude-bug-bounty) and community contributors; see [upstream credits](https://github.com/elementalsouls/Claude-BugHunter/blob/main/docs/credits.md)).
 2. **[`Sushegaad/Claude-Skills-Governance-Risk-and-Compliance`](https://github.com/Sushegaad/Claude-Skills-Governance-Risk-and-Compliance)** by **Hemant Naik (Sushegaad)** — **MIT License**.
+3. **[`anomalyco/tear`](https://github.com/anomalyco/tear/tree/0ec1fd4)** by **Anomaly** — **MIT License** (Copyright (c) 2026 Anomaly), reviewed at commit `0ec1fd4`. §2.8 paraphrases its testing principles; tear is optional tooling, not a dependency.
 
 Architecture diagram generated and verified with **[`tt-a1i/archify`](https://github.com/tt-a1i/archify)** (Apache-2.0).
 
