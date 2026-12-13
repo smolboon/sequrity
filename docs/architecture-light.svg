@@ -1110,7 +1110,7 @@ opened. The complete license is preserved in
             <path d="m5.8 8 1.5 1.5 3-3"/>
           </g>
           <text data-node-label="" x="472" y="82" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Self-Verification CI</text>
-        <text x="472" y="98" class="t-muted" font-size="10.5" text-anchor="middle">14-check QA + 34 tests</text>
+        <text x="472" y="98" class="t-muted" font-size="10.5" text-anchor="middle">21-check QA + 147 tests</text>
         <text x="472" y="112" class="t-security" font-size="7" text-anchor="middle">SHA-pinned CI</text>
         </g>
 
@@ -1123,8 +1123,8 @@ opened. The complete license is preserved in
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
           </g>
           <text data-node-label="" x="849" y="82" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Master Playbook KB</text>
-        <text x="849" y="98" class="t-muted" font-size="10.5" text-anchor="middle">sequrity.md · 116 modules</text>
-        <text x="849" y="112" class="t-database" font-size="7" text-anchor="middle">85+ sec · 36 GRC</text>
+        <text x="849" y="98" class="t-muted" font-size="10.5" text-anchor="middle">sequrity.md · 123 modules</text>
+        <text x="849" y="112" class="t-database" font-size="7" text-anchor="middle">90+ sec · 36 GRC</text>
         </g>
 
         <g id="node-lite_playbook" data-node-id="lite_playbook" data-node-label="Quick-Audit Edition" tabindex="0" role="button" aria-label="Focus Quick-Audit Edition, sequrity-lite.md · ~5.2K tok, LLM-Agnostic Playbook Knowledge Base" aria-pressed="false" data-node-kind="database" data-node-sublabel="sequrity-lite.md · ~5.2K tok" data-node-tag="8K-64K LLMs" data-node-context="LLM-Agnostic Playbook Knowledge Base">
@@ -1136,7 +1136,7 @@ opened. The complete license is preserved in
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
           </g>
           <text data-node-label="" x="1202" y="82" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Quick-Audit Edition</text>
-        <text x="1202" y="98" class="t-muted" font-size="10.5" text-anchor="middle">sequrity-lite.md · ~5.2K tok</text>
+        <text x="1202" y="98" class="t-muted" font-size="10.5" text-anchor="middle">sequrity-lite.md · ~7.2K tok</text>
         <text x="1202" y="112" class="t-database" font-size="7" text-anchor="middle">8K-64K LLMs</text>
         </g>
 
@@ -1148,7 +1148,7 @@ opened. The complete license is preserved in
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
           <text data-node-label="" x="472" y="274" class="t-primary" font-size="11.7" font-weight="600" text-anchor="middle">Phase-0 Profiler &amp; Router</text>
-        <text x="472" y="290" class="t-muted" font-size="10.5" text-anchor="middle">profile / init / diff</text>
+        <text x="472" y="290" class="t-muted" font-size="10.5" text-anchor="middle">profile / advise / doctor</text>
         <text x="472" y="304" class="t-backend" font-size="7" text-anchor="middle">100% routing</text>
         </g>
 
@@ -1161,7 +1161,7 @@ opened. The complete license is preserved in
             <path d="m5.8 8 1.5 1.5 3-3"/>
           </g>
           <text data-node-label="" x="472" y="444" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Static Pre-Scanner</text>
-        <text x="472" y="460" class="t-muted" font-size="10.5" text-anchor="middle">25 rules · Action &amp; hooks</text>
+        <text x="472" y="460" class="t-muted" font-size="10.5" text-anchor="middle">36 rules · Action &amp; hooks</text>
         <text x="472" y="474" class="t-security" font-size="7" text-anchor="middle">Redacted SARIF</text>
         </g>
 
@@ -1235,7 +1235,7 @@ opened. The complete license is preserved in
         </g>
         <g data-edge-from="lite_playbook" data-edge-to="llm_or_engineer" data-edge-label="direct ~5.2K drop-in" data-edge-key="7" data-edge-id="lite-to-llm">
           <rect x="1090" y="173" width="106" height="14" rx="3" class="c-mask"/>
-          <text x="1143" y="183" class="t-edge-dashed" font-size="10" font-weight="500" textLength="102" lengthAdjust="spacingAndGlyphs" text-anchor="middle">direct ~5.2K drop-in</text>
+          <text x="1143" y="183" class="t-edge-dashed" font-size="10" font-weight="500" textLength="102" lengthAdjust="spacingAndGlyphs" text-anchor="middle">direct ~7.2K drop-in</text>
         </g>
         <g data-edge-from="llm_or_engineer" data-edge-to="deliverables" data-edge-label="7Q-gated fixes + GRC" data-edge-key="8" data-edge-id="llm-to-out">
           <rect x="1090" y="354" width="106" height="14" rx="3" class="c-mask"/>
@@ -1243,7 +1243,7 @@ opened. The complete license is preserved in
         </g>
         <g data-edge-from="ci_qa_gate" data-edge-to="playbook_kb" data-edge-label="14-check QA" data-edge-key="9" data-edge-id="ci-to-kb">
           <rect x="632.6" y="64" width="62.8" height="14" rx="3" class="c-mask"/>
-          <text x="664" y="74" class="t-edge-security" font-size="10" font-weight="500" textLength="58.8" lengthAdjust="spacingAndGlyphs" text-anchor="middle">14-check QA</text>
+          <text x="664" y="74" class="t-edge-security" font-size="10" font-weight="500" textLength="58.8" lengthAdjust="spacingAndGlyphs" text-anchor="middle">21-check QA</text>
         </g>
 
         <!-- Boundary labels (foreground masks keep routes out of titles) -->
