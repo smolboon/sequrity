@@ -27,7 +27,7 @@ Shipping secure, compliant software today breaks down along five predictable fau
 - **Zero-False-Positive Verification & Class-Level Fixes:** Enforces a **5-Minute STRIDE-Light Threat Model Card** (`§2.1`), **7-Question Verification Gate** (`§2.3`), and **11 Battle-Tested False-Positive Traps** (`§2.4`) before applying **5-Wave class-level remediations** (`§2.7`) locked down with automated regression tests.
 - **Deterministic Zero-Dependency Pre-Scanner (`25` Rules), GitHub Action & Pre-Commit Hooks:** [`scripts/sequrity_cli.py scan`](./scripts/sequrity_cli.py) (Python 3.10+ stdlib only, `25` ReDoS-safe rules) catches hardcoded secrets (automatically redacted in every output), `pull_request_target`/unpinned GitHub Actions, unsafe AI/LangChain tools & browser LLM keys, Solidity `tx.origin`, Go `InsecureSkipVerify`, multi-line wildcard CORS+credentials, root/`curl | sh` Dockerfiles, open Supabase/Firebase/Lambda/Postgres/Redis configs, Terraform `0.0.0.0/0`/IMDSv1, and unsafe code sinks — with `.sequrityignore`, `--exclude-tests`, `--format markdown|sarif`, drop-in [`action.yml`](./action.yml), and instant [`.pre-commit-hooks.yaml`](./.pre-commit-hooks.yaml).
 - **"Fix Once, Satisfy Many" Technical ↔ GRC Cross-Walk:** Maps every engineering fix in Parts 3–8 directly to control clauses and reusable CI evidence across all 36 frameworks in Parts 9A–9C, with built-in regulatory conflict resolvers (tokenized audit-log vs. PII retention splits, FIPS 140-3 / PQC, hardware FIDO2 MFA, private SBOMs).
-- **Self-Verified Playbook Integrity:** Continuously enforces its own quality rules via a **14-check** CI validator (`308` anchors, `429` `§X.Y` cross-refs, `129/129` exhaustive shell slicer proofs, `32` `§3.2` + `25` CLI ReDoS-tested rules, `action.yml` & `.pre-commit-hooks.yaml` audits), **44** stdlib unit tests, and live `uses: ./` GitHub Action dogfooding.
+- **Self-Verified Playbook Integrity:** Continuously enforces its own quality rules via a **14-check** CI validator (`308` anchors, `429` `§X.Y` cross-refs, `129/129` exhaustive shell slicer proofs, `32` `§3.2` + `25` CLI ReDoS-tested rules, `action.yml` & `.pre-commit-hooks.yaml` audits), **57** stdlib unit tests, and live `uses: ./` GitHub Action dogfooding.
 
 ---
 
@@ -175,17 +175,18 @@ Untracked files are included only with `--include-untracked` / `include-untracke
 This repository continuously enforces its own quality & security rules via [`.github/workflows/validate-playbook.yml`](./.github/workflows/validate-playbook.yml) (`permissions: {}`, 40-char SHA-pinned checkout, `persist-credentials: false`), [`scripts/validate_sequrity.py`](./scripts/validate_sequrity.py), [`tests/test_sequrity_cli.py`](./tests/test_sequrity_cli.py), and live dogfooding of its own [`action.yml`](./action.yml) (`uses: ./`). Run all checks locally anytime:
 
 ```bash
+python3 scripts/sync_coordinates.py --check
 python3 scripts/validate_sequrity.py
 python3 -m unittest discover -s tests -v
 python3 scripts/sequrity_cli.py scan . --format text --fail-on P2
 ```
 
 Verified automatically on every push and PR:
-- **Exact Line Coordinates, Links & `§` Cross-References:** 100% valid internal `#anchor` links (`0` broken), exact `L###–L###` coordinates on every Part & `###` module, and 100% valid prose `§X.Y` cross-references across `sequrity.md` & `sequrity-lite.md`
+- **Exact Line Coordinates, Links & `§` Cross-References:** 100% valid internal `#anchor` links (`0` broken), exact `L###–L###` coordinates on every Part & `###` module (`scripts/sync_coordinates.py --check` fails if a heading edit leaves the TOC or slicing index stale), and 100% valid prose `§X.Y` cross-references across `sequrity.md` & `sequrity-lite.md`
 - **Exhaustive Shell Slicer Proof:** `sequrity_slice` extracted directly from `sequrity.md` and verified line-for-line across all **129/129** sections (`13` Parts + `116` modules, `0` truncated/unbalanced fences)
 - **Live `§3.2` Secret Regex & `25`-Rule Pre-Scanner ReDoS Benchmarks:** all **32** `§3.2` patterns + all **25** CLI static pre-scanner rules mapped to real `sequrity.md` modules, tested against synthetic positives/negatives (incl. safe `yaml.SafeLoader`/`torch weights_only=True`/hardened `Dockerfile`/explicit CORS zero-FP proofs), and verified `<50ms` (actual `<1ms`) on 20 KB minified-JS input
-- **Code, Config & Live `rg` Execution:** 100% syntax pass across all `bash`/`python`/`yaml`/`json`/`xml` blocks + live piped-stdin `rg` commands (`0` `rc=2`, `0` self-hits)
-- **100% CLI Routing, SARIF 2.1.0, Action & Pre-Commit Self-Audit:** 100% reachability of all security modules & all 36 GRC frameworks, **44** stdlib unit tests (5 repo archetypes, real `git diff` `pr-bundle`, secret redaction, SARIF 2.1.0, `.sequrityignore`/`--exclude-tests`, `explain`/`init`, four-state scan outcomes, `action.yml` end-to-end simulation, symlink/self-contamination & `--help` guards), zero `${{ }}` shell interpolation in `action.yml`, executable `.pre-commit-hooks.yaml`, and live `uses: ./` Action dogfooding
+- **Code, Config & Live `rg` Execution:** 100% syntax pass across all `bash`/`python`/`yaml`/`json`/`xml` blocks + live piped-stdin `rg` commands (`0` `rc=2`, `0` self-hits). Command examples stay valid on ripgrep 14 and 15 (no nested brace globs; CI prints `rg --version`)
+- **100% CLI Routing, SARIF 2.1.0, Action & Pre-Commit Self-Audit:** 100% reachability of all security modules & all 36 GRC frameworks, **57** stdlib unit tests (5 repo archetypes, real `git diff` `pr-bundle`, secret redaction, SARIF 2.1.0, `.sequrityignore`/`--exclude-tests`, `explain`/`init`, four-state scan outcomes, `action.yml` end-to-end simulation, symlink/self-contamination & `--help` guards, TOC coordinate sync, ripgrep 14 glob guard), zero `${{ }}` shell interpolation in `action.yml`, executable `.pre-commit-hooks.yaml`, and live `uses: ./` Action dogfooding
 
 ---
 
