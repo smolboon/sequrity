@@ -17,7 +17,9 @@ Verifies:
 13. Reusable action.yml & .pre-commit-hooks.yaml YAML, bash syntax, executable check, and zero input shell-interpolation audit
 14. All 25 CLI static pre-scanner rules map to real sequrity.md modules and pass 20 KB ReDoS latency (<50ms)
 15. §2.2 and §2.3 reject offensive procedure phrases and keep defensive control markers
-16. Part 10.1 lists §4.10 and §8.3, and every scan-rule control tag is an ID that row actually names for the rule's module
+16. §2.8 exists, stays inside 6 KB / 1,500 tokens, and contains no Controls line; §4.10 and §6.7–§6.9 reference §2.8
+17. Prompt G references §2.8 and §2.6, names pass/finding/inconclusive/error, and stays defensive; lite carries the same prompt
+18. Part 10.1 lists §4.10 and §8.3, and every scan-rule control tag is an ID that row actually names for the rule's module
 """
 from __future__ import annotations
 
@@ -137,6 +139,122 @@ def rg_line_has_nested_alternate(line: str) -> bool:
         if _NESTED_ALT_RE.search(glob):
             return True
     return False
+
+
+_CONTROLS_LINE_RE = re.compile(r"(?im)^[ \t]*(?:>[ \t]*)?\**[ \t]*Controls[ \t]*:")
+_OFFENSIVE_28_RE = re.compile(r"\b(exploit|payload|attack)\b", re.IGNORECASE)
+
+
+def section_28_errors(module_text: str | None) -> list[str]:
+    """§2.8 must exist, stay inside its budget, and carry no Controls line.
+
+    A Controls line would be a new compliance-coverage claim. Part 2 modules
+    do not carry one, and §2.8 must not add one.
+    """
+    if not module_text or not module_text.lstrip().startswith("### 2.8 "):
+        return ["§2.8 is missing (expected a '### 2.8 ' heading)"]
+    errors: list[str] = []
+    if _CONTROLS_LINE_RE.search(module_text):
+        errors.append("§2.8 contains a Controls line; do not add a compliance-control claim")
+    nbytes = len(module_text.encode("utf-8"))
+    tokens = nbytes // 4
+    if nbytes > 6 * 1024 or tokens > 1500:
+        errors.append(f"§2.8 exceeds budget ({nbytes} B / ~{tokens} tok; cap 6144 B / 1500 tok)")
+    hit = _OFFENSIVE_28_RE.search(module_text)
+    if hit:
+        errors.append(f"§2.8 contains disallowed wording {hit.group(0)!r}")
+    if "random.Random" not in module_text:
+        errors.append("§2.8 is missing the stdlib seeded-loop template (random.Random)")
+    if any(line.strip().startswith("rg ") for line in module_text.splitlines()):
+        errors.append("§2.8 must not contain rg commands")
+    return errors
+
+
+# Playbook-test lock-ins that must point at §2.8 instead of a hopeful burst.
+LOCKIN_SECTION_28_IDS = ("4.10", "6.7", "6.8", "6.9")
+
+
+_PROMPT_G_RE = re.compile(r"#### Prompt G\b.*?```text\n(.*?)```", re.S)
+_LITE_PROMPT_G_RE = re.compile(
+    r"### State and Concurrency Invariant Hunt\n(.*?)(?=\n\*\*Operating Guardrails:\*\*)",
+    re.S,
+)
+_PROMPT_G_REQUIRED = ("§2.8", "§2.6", "repro", "pass", "finding", "inconclusive", "error", "plant")
+_OFFENSIVE_PROMPT_RE = re.compile(r"\b(exploit|payload|attack)\b", re.IGNORECASE)
+_EFFICACY_PROMPT_RE = re.compile(
+    r"(?i)(detection rate|%\s*of\b|finds your bugs|replaces formal)"
+)
+
+
+def _prompt_body_errors(label: str, body: str | None) -> list[str]:
+    """A prompt body must cite §2.8, name honest outcomes, and stay defensive."""
+    if body is None:
+        return [f"{label} is missing"]
+    errors: list[str] = []
+    for token in _PROMPT_G_REQUIRED:
+        if token not in body:
+            errors.append(f"{label} does not reference {token!r}")
+    hit = _OFFENSIVE_PROMPT_RE.search(body)
+    if hit:
+        errors.append(f"{label} contains disallowed wording {hit.group(0)!r}")
+    if _EFFICACY_PROMPT_RE.search(body):
+        errors.append(f"{label} contains an efficacy claim")
+    if _CONTROLS_LINE_RE.search(body):
+        errors.append(f"{label} contains a Controls line")
+    return errors
+
+
+def prompt_g_errors(part0_text: str | None) -> list[str]:
+    """Prompt G must follow §2.8 and the Part 0 workflow row must name it.
+
+    The check is textual. It does not score whether a test would catch a defect.
+    """
+    if not part0_text:
+        return ["Part 0 is missing"]
+    match = _PROMPT_G_RE.search(part0_text)
+    errors = _prompt_body_errors("Prompt G", match.group(1) if match else None)
+    if "workflow:invariants" not in part0_text:
+        errors.append("Part 0 is missing the workflow:invariants row")
+    return errors
+
+
+def lite_prompt_g_errors(lite_text: str | None) -> list[str]:
+    """The lite edition must carry the Prompt G summary, still under its own budget."""
+    if not lite_text:
+        return ["sequrity-lite.md is missing"]
+    match = _LITE_PROMPT_G_RE.search(lite_text)
+    return _prompt_body_errors("sequrity-lite.md Prompt G", match.group(1) if match else None)
+
+
+_LITE_EVIDENCE_BULLETS = (
+    "seen failing",
+    "replays identically twice",
+    "never pass",
+)
+
+
+def lite_evidence_bullet_errors(lite_text: str | None) -> list[str]:
+    """Section 3 must keep the three seen-to-fail / replay / inconclusive rules."""
+    if not lite_text:
+        return ["sequrity-lite.md is missing"]
+    errors: list[str] = []
+    for phrase in _LITE_EVIDENCE_BULLETS:
+        if phrase not in lite_text:
+            errors.append(f"sequrity-lite.md is missing evidence bullet {phrase!r}")
+    return errors
+
+
+def lockin_section_28_ref_errors(module_id: str, module_text: str | None) -> list[str]:
+    """§4.10 and §6.7–§6.9 must reference §2.8.
+
+    The check is only that the cross-reference is present. It does not score
+    whether an application's test would catch a defect.
+    """
+    if not module_text or not module_text.lstrip().startswith(f"### {module_id} "):
+        return [f"§{module_id} is missing (expected a '### {module_id} ' heading)"]
+    if "§2.8" not in module_text:
+        return [f"§{module_id} does not reference §2.8"]
+    return []
 
 
 def ripgrep_version() -> str:
@@ -297,6 +415,9 @@ def verify_lite_edition(errors: list[str], lite_doc: Path | None = None) -> tupl
     for i, line in enumerate(pre_attr.splitlines(), 1):
         if VENDOR_PAT.search(line):
             errors.append(f"sequrity-lite.md L{i}: vendor/LLM lock-in term found: {line.strip()[:100]}")
+
+    errors.extend(lite_prompt_g_errors(txt))
+    errors.extend(lite_evidence_bullet_errors(txt))
 
     return len(lines), est_tokens
 
@@ -968,6 +1089,10 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
 
     # 6. Exhaustive `sequrity_slice` verification across ALL Parts & ALL H3 modules
     parts, modules = cli.parse_playbook_sections(doc)
+    errors.extend(section_28_errors(modules.get("2.8")))
+    for module_id in LOCKIN_SECTION_28_IDS:
+        errors.extend(lockin_section_28_ref_errors(module_id, modules.get(module_id)))
+    errors.extend(prompt_g_errors(parts.get("0")))
     slice_defs = [l.strip() for l in lines if l.strip().startswith("sequrity_slice()")]
     slices_verified = 0
     if not slice_defs:

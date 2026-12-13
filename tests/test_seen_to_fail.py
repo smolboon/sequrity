@@ -154,7 +154,7 @@ class TestValidatorPlantedDefects(unittest.TestCase):
         def mutate(root: Path) -> None:
             _replace_once(
                 root / "sequrity.md",
-                '"confirmed": [], "rejected": [], "state_changes": []',
+                '"confirmed": [{ "id": "SEC-001"',
                 '"confirmed": [',
             )
 

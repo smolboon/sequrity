@@ -33,6 +33,18 @@ def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True)
 
 
+def _slicing_range(text: str, anchor_prefix: str) -> tuple[int, int]:
+    """Return the slicing-index ``Lstart–Lend`` for a Part anchor."""
+    import re
+
+    for line in text.splitlines():
+        if f"(#{anchor_prefix}" in line and " KB" in line:
+            match = re.search(r"`L(\d+)\u2013L(\d+)`", line)
+            if match:
+                return int(match.group(1)), int(match.group(2))
+    raise AssertionError(f"missing slicing range for {anchor_prefix}")
+
+
 class TestSyncCoordinates(unittest.TestCase):
     def test_head_playbook_matches_regenerated_coordinates(self) -> None:
         text = PLAYBOOK.read_text(encoding="utf-8")

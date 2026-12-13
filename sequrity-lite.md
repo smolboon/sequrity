@@ -26,6 +26,17 @@ Pass candidates through Section 3 (7Q Gate + 11 FP Traps). Emit:
 List only verified P0–P3 items with exact file:line, root cause, copy-paste class fix, and required negative unit test.
 ```
 
+### State and Concurrency Invariant Hunt
+```text
+Read sequrity-lite.md. Mode: repo-hardening | Scope: targeted | Checkpoint: confirm-plan.
+Read only this repository. List state machines and shared resources. Do not contact a host you do not own.
+1. Write 1–2 named invariants on the real component (conservation, at-most-once, monotonic, fail-closed). Do not re-implement it.
+2. Per §2.8: one seeded test, 2–4 actions, ≤12 steps, domains 0..10, injected clock/ids/random. Overlap uses rounds of 2–3.
+3. Plant a defect in a scratch copy, confirm the check fails, record seed and replay in the §2.6 ledger `repro` field, revert, and replay twice. Never commit the plant.
+4. Report pass, finding, inconclusive, or error. Stop after pass 1. Confirm impact on your own staging public surface before severity.
+```
+One example → unit test; no history → property test; sequence or overlap → model test of the real component. Stand in only at the network boundary. A check that passes with and without the plant is not evidence. `inconclusive` is not a pass.
+
 **Operating Guardrails:** Assess only owned/authorized repos · Never fabricate line numbers, CVEs, or tool outputs · Zero speculative hedging (`"could potentially"`) · Confirm before dropping DB tables, rotating live keys, or breaking active sessions · Preserve passing tests.
 
 ---
@@ -46,7 +57,7 @@ List only verified P0–P3 items with exact file:line, root cause, copy-paste cl
 12. **Smart-Contract CEI, Access & Oracle Guards:** Reentrancy guards + CEI across sibling paths, Timelock-gated UUPS + `_disableInitializers()`, staleness + L2 sequencer checks on price oracles (`§8.3`).
 13. **Modern Crypto, OTel Redaction & Privacy-by-Design:** TLS 1.2+/1.3 + `AES-256-GCM` (FIPS 140-3 where regulated; plan PQC `FIPS 203/204`) + Argon2id; scrub PII/PAN/ePHI/JWTs from logs, OTel spans & APM breadcrumbs; honor `Sec-GPC: 1` (`§2.5`, `§3.5`, `§4.4`, `§9B.0`).
 14. **Audit Log vs. Telemetry Split:** Tokenize user IDs so legally mandated security audit logs (`12mo–7yr`) survive short operational PII retention TTLs (`90d–1yr`) (`§9A.0`, `§9B.0`).
-15. **Regression Lock-In:** Every fixed bug ships with a failing-before / passing-after unit, integration, `forge`, or Semgrep test (`§2.1`, `§4.10`, `§5.10`).
+15. **Regression Lock-In:** Every fixed bug ships with a regression test seen failing on the unfixed code (or a planted defect) and passing after the fix (`§2.1`, `§2.8`, `§4.10`, `§5.10`).
 
 ---
 
@@ -63,6 +74,8 @@ List: (1) **Crown Jewels** (PII, funds/ledger, signing keys, admin RPCs, LLM too
 5. **Novel / Unintended?** Not documented behavior, accepted-risk ADR, or neutralized by upstream guard.
 6. **Beyond "Technically Possible"?** An effect you can re-run (private data the caller must not see, a state change, or a control log). A bare `200` or a name-lookup alone is a fail.
 7. **Not Hygiene-Only?** Missing headers/banners/introspection alone = P3 Hardening (unless chained end-to-end or statutory P1).
+
+**Seen-to-fail evidence (`§2.3`, `§2.8`):** A regression test must be seen failing on unfixed code (or a planted defect) and passing after the fix. A seeded test that fails, shrinks to a minimal case, and replays identically twice is **one** technique and satisfies reproduced ≥2× (`verification_mode: deterministic-replay`); P0/P1 still need a second technique. A gate that checked 0 items, or was never seen to fail, closes `blocked`/`inconclusive`, never pass. Without a property/model-test library, use the stdlib seeded loop and tag `verification_mode: seeded-local-test`.
 
 ### Edge, Request-Rate & Canonicalization Controls
 Verify these controls on a staging host you own. Use two independent techniques (the HTTP status you observe, plus the control's log or exported configuration). One technique is a fail. Record UTC time, staging URL, rule or limit id, mode, status sequence, and the log or metric id.
@@ -106,7 +119,7 @@ Verify these controls on a staging host you own. Use two independent techniques 
 | **Deser, XXE, Path & Uploads** | `§5.4–5.6`, `§5.8` | `pickle`/`yaml.load`/`ObjectInputStream`/`unserialize`/`phar://`/`torch.load(weights_only=False)`; XML/SVG/OOXML XXE; `../`/prefix-bug/Zip Slip; polyglot/SVG/EXIF/25MP OOM uploads | Strict JSON/Protobuf/`safetensors`; disable XML DTDs & external entities (`defusedxml`/Java features); `realpath` + separator prefix + `S_IFMT` zip check; Pillow `frombytes` re-encode + sandboxed upload domain |
 | **SSRF, Smuggling & Cache** | `§5.7`, `§5.9` | Webhooks/PDF/URL fetchers hitting `169.254.169.254`/CGNAT/DNS rebinding/302 redirects; CL.TE/TE.CL/H2 downgrade; unkeyed `X-Forwarded-Host` cache poisoning; web cache deception | Socket-connect IP validation (`_PinnedHTTPSConnection`/Go `DialContext`) blocking private/CGNAT/IMDS + every redirect hop; IMDSv2; `Cache-Control: private, no-store`; static `Host` allowlist |
 | **XSS, DOM, CSRF, CORS, Redirect** | `§6.1–6.6`, `§6.10` | Stored/DOM/mXSS (`innerHTML`/`dangerouslySetInnerHTML`); `postMessage` wildcard origin; prototype pollution; `text/plain` CSRF; reflected CORS `Origin` + creds; `//evil` open redirects | Context encoding + DOMPurify + nonce CSP + `frame-ancestors 'none'`; exact `event.origin`; constant-time hex HMAC CSRF + `Sec-Fetch-Site`; static CORS allowlist; HSTS `63072000` |
-| **Business Logic, Webhooks & Races** | `§6.7–6.8` | Negative qty/float rounding/archived `price_id` swaps; illegal FSM jumps; unsigned/replayed webhooks; HTTP/2 single-packet TOCTOU double-spend on coupons/balances/OTP | Server-side minor-unit/`BigInt` pricing + explicit FSM; raw-body constant-time HMAC + `≤5m` timestamp + unique `event_id`; atomic `UPDATE ... WHERE` / `SELECT FOR UPDATE` + idempotency key |
+| **Business Logic, Webhooks & Races** | `§6.7–6.8` | Negative qty/float rounding/archived `price_id` swaps; illegal FSM jumps; unsigned/replayed webhooks; HTTP/2 single-packet TOCTOU double-spend on coupons/balances/OTP | Server-side minor-unit/`BigInt` pricing + explicit FSM; raw-body constant-time HMAC + `≤5m` timestamp + unique `event_id`; atomic `UPDATE ... WHERE` / `SELECT FOR UPDATE` + idempotency key; seeded checkout/refund and claim interleavings → `§2.8` (`inconclusive` is never a pass) |
 | **REST, GraphQL, gRPC & WS** | `§7.1–7.3` | BOPLA/excessive data exposure; SPA auth theatre; GraphQL introspection/alias batching/Fintech ledger races/Spring `DataLoader` auth loss; gRPC reflection/plaintext; CSWSH | Strict DTO schemas; depth/cost limits + field-level `@PreAuthorize` + atomic double-entry ledger; mTLS + unary/stream interceptors; WS `Origin` + ticket + per-frame re-auth |
 | **Web Frameworks & Mobile** | `§7.4–7.11` | Next.js `CVE-2025-29927`/React2Shell `CVE-2025-55182`/Server Actions/Prisma/Vercel; Node proto pollution; Laravel `APP_DEBUG`/`$guarded=[]`; Spring Actuator/SpEL/RabbitMQ; ASP.NET ViewState/SharePoint ToolShell/NTLM; Python FastAPI `extra="allow"`/Django `mark_safe`; APK/IPA secrets/exported/ATS/Keychain | DAL auth checks + Zod/Pydantic `extra="forbid"`; disable Actuator/Ignition/trace/NTLM; strict `machineKey`; `android:exported="false"` + SPKI pinning; iOS Keychain `WhenUnlockedThisDeviceOnly` (no `kSecValueData` in `SecItemDelete`) |
 | **Go, Rust, Workers & Desktop** | `§7.12–7.13` | Go missing `ReadHeaderTimeout`/`filepath.Join`/races; Rust `unsafe`/decode `.unwrap()`; Celery `pickle` RCE & worker tenant loss; Electron `nodeIntegration: true`/`shell.openExternal` RCE; MV3 `<all_urls>` | Go `http.Server` timeouts + `os.Root` + `go test -race`; Rust `DefaultBodyLimit` + `subtle` + `cargo audit`; Celery JSON-only + worker `tenant_id`; Electron `contextIsolation: true` + `sandbox: true` + `https:` allowlist |
@@ -137,4 +150,4 @@ Verify these controls on a staging host you own. Use two independent techniques 
 
 ## 6. Attribution & License
 
-Condensed from [`sequrity.md`](./sequrity.md) (`smolboon/sequrity`), adapted from [`elementalsouls/Claude-BugHunter`](https://github.com/elementalsouls/Claude-BugHunter) (Sachin Sharma — MIT / CC BY 4.0) and [`Sushegaad/Claude-Skills-Governance-Risk-and-Compliance`](https://github.com/Sushegaad/Claude-Skills-Governance-Risk-and-Compliance) (Hemant Naik — MIT). Authorized defensive use only; not legal counsel.
+Condensed from [`sequrity.md`](./sequrity.md) (`smolboon/sequrity`), adapted from [`elementalsouls/Claude-BugHunter`](https://github.com/elementalsouls/Claude-BugHunter) (Sachin Sharma — MIT / CC BY 4.0) and [`Sushegaad/Claude-Skills-Governance-Risk-and-Compliance`](https://github.com/Sushegaad/Claude-Skills-Governance-Risk-and-Compliance) (Hemant Naik — MIT), with testing methodology inspired by a third source: [`tear`](https://github.com/anomalyco/tear/tree/0ec1fd4) by Anomaly (**MIT**, Copyright (c) 2026 Anomaly, commit `0ec1fd4`). §2.8 paraphrases tear's testing principles; no tear code is vendored, and tear is optional tooling, not a dependency. tear is developed by the team behind OpenCode. Authorized defensive use only; not legal counsel.
