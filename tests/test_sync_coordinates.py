@@ -2,6 +2,7 @@
 """Seen-to-fail tests for scripts/sync_coordinates.py."""
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,17 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import sync_coordinates as sync  # noqa: E402
 import validate_sequrity as validate  # noqa: E402
+
+
+def _range_token(text: str, anchor_prefix: str) -> tuple[int, int, str]:
+    """Live Part slicing-table range. Line numbers move when earlier sections change."""
+    for line in text.splitlines():
+        if f"(#{anchor_prefix}" in line and " KB" in line:
+            match = re.search(r"`L(\d+)\u2013L(\d+)`", line)
+            if match is None:
+                raise AssertionError(line)
+            return int(match.group(1)), int(match.group(2)), match.group(0)
+    raise AssertionError(f"missing slicing row {anchor_prefix}")
 
 
 def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -63,8 +75,7 @@ class TestSyncCoordinates(unittest.TestCase):
     def test_end_only_drift_fails_sync_but_not_start_check(self) -> None:
         """Check #3 ignores a wrong end line. --check must still fail, and --write restores it."""
         text = PLAYBOOK.read_text(encoding="utf-8")
-        start, end = _slicing_range(text, "part-0-")
-        old = f"`L{start}\u2013L{end}`"
+        start, end, old = _range_token(text, "part-0-")
         tampered = text.replace(old, f"`L{start}\u2013L{end + 1}`", 1)
         self.assertNotEqual(tampered, text)
         start_errors, _count = validate.stale_coordinate_errors(tampered.splitlines())
@@ -128,10 +139,10 @@ class TestSyncCoordinates(unittest.TestCase):
             raise AssertionError(f"missing slicing row {anchor_prefix}")
 
         original = PLAYBOOK.read_text(encoding="utf-8")
+        start, end, _token = _range_token(original, "part-0-")
+        p1_start, _p1_end, _p1_token = _range_token(original, "part-1-")
         original_p0 = part_row(original, "part-0-")
         fixed_p0 = part_row(new, "part-0-")
-        start, end = _slicing_range(original, "part-0-")
-        p1_start, _p1_end = _slicing_range(original, "part-1-")
         self.assertIn(f"`L{start}\u2013", fixed_p0)
         self.assertNotIn(f"`L{start}\u2013L{end}`", fixed_p0)
         self.assertNotEqual(

@@ -23,11 +23,11 @@ Shipping secure, compliant software today breaks down along five predictable fau
 `sequrity` solves all five problems in one self-contained, zero-dependency defensive engineering suite:
 
 - **One Unified, 100% LLM-Agnostic Knowledge Base:** Consolidates **85+ defensive security hardening modules** (Web/API, Next.js, Node, Python, Go, Rust, async workers, Electron/MV3, Supabase/Firebase & Serverless/Edge, AI/LLM/MCP/RAG, Web3/Solidity, AWS/GCP/Azure, Terraform/OpenTofu IaC, PostgreSQL/Redis/OpenSearch, Docker/K8s, IdP & Enterprise Perimeter), **16 operational workflows**, **608+ individually cited real-world vulnerability patterns**, and **all 36 global GRC & regulatory compliance frameworks** — ready for *any* cloud or local LLM (`8K–1M+` context), CI bot, or human engineer.
-- **Adaptive Phase-0 Routing & 3-Tier Context Ladder:** Automatically fingerprints your repository (or git PR diff), manifests, workflows, and target jurisdictions (`--jurisdictions EU,US-CA,IN,...`) so audits load **only** matched `§X.Y` security modules and `9X.Y` compliance frameworks — cutting prompt size by **60–97%** via [`sequrity-lite.md`](./sequrity-lite.md) (`~5.2K` tok), [`sequrity_cli.py bundle`](./scripts/sequrity_cli.py), or git-diff `pr-bundle`.
+- **Adaptive Phase-0 Routing & 3-Tier Context Ladder:** Automatically fingerprints your repository (or git PR diff), manifests, workflows, and target jurisdictions (`--jurisdictions EU,US-CA,IN,...`) so audits load **only** matched `§X.Y` security modules and `9X.Y` compliance frameworks — cutting prompt size by **60–97%** via [`sequrity-lite.md`](./sequrity-lite.md) (`~5.5K` tok), [`sequrity_cli.py bundle`](./scripts/sequrity_cli.py), or git-diff `pr-bundle`.
 - **Zero-False-Positive Verification & Class-Level Fixes:** Enforces a **5-Minute STRIDE-Light Threat Model Card** (`§2.1`), **7-Question Verification Gate** (`§2.3`), and **11 Battle-Tested False-Positive Traps** (`§2.4`) before applying **5-Wave class-level remediations** (`§2.7`) locked down with automated regression tests.
 - **Deterministic Zero-Dependency Pre-Scanner (`25` Rules), GitHub Action & Pre-Commit Hooks:** [`scripts/sequrity_cli.py scan`](./scripts/sequrity_cli.py) (Python 3.10+ stdlib only, `25` ReDoS-safe rules) catches hardcoded secrets (automatically redacted in every output), `pull_request_target`/unpinned GitHub Actions, unsafe AI/LangChain tools & browser LLM keys, Solidity `tx.origin`, Go `InsecureSkipVerify`, multi-line wildcard CORS+credentials, root/`curl | sh` Dockerfiles, open Supabase/Firebase/Lambda/Postgres/Redis configs, Terraform `0.0.0.0/0`/IMDSv1, and unsafe code sinks — with `.sequrityignore`, `--exclude-tests`, `--format markdown|sarif`, drop-in [`action.yml`](./action.yml), and instant [`.pre-commit-hooks.yaml`](./.pre-commit-hooks.yaml).
 - **"Fix Once, Satisfy Many" Technical ↔ GRC Cross-Walk:** Maps every engineering fix in Parts 3–8 directly to control clauses and reusable CI evidence across all 36 frameworks in Parts 9A–9C, with built-in regulatory conflict resolvers (tokenized audit-log vs. PII retention splits, FIPS 140-3 / PQC, hardware FIDO2 MFA, private SBOMs).
-- **Self-Verified Playbook Integrity:** Continuously enforces its own quality rules via a **14-check** CI validator (`308` anchors, `429` `§X.Y` cross-refs, `129/129` exhaustive shell slicer proofs, `32` `§3.2` + `25` CLI ReDoS-tested rules, `action.yml` & `.pre-commit-hooks.yaml` audits), **34** stdlib unit tests, and live `uses: ./` GitHub Action dogfooding.
+- **Self-Verified Playbook Integrity:** Continuously enforces its own quality rules via an **18-check** CI validator (`320` anchors, `468` `§X.Y` cross-refs, `130/130` exhaustive shell slicer proofs, `32` `§3.2` + `25` CLI ReDoS-tested rules, `action.yml` & `.pre-commit-hooks.yaml` audits, a defensive-phrase guard on `§2.2`/`§2.3`, a §2.8 seen-to-fail check, a Prompt G check, and a Part 10.1 cross-walk tag check), **102** stdlib unit tests, and live `uses: ./` GitHub Action dogfooding.
 
 ---
 
@@ -39,7 +39,7 @@ Shipping secure, compliant software today breaks down along five predictable fau
   <img alt="sequrity — Adaptive Repo Security & Compliance Architecture" src="./docs/architecture-light.svg" width="100%" />
 </picture>
 
-*Generated and source-verified with [Archify](https://github.com/tt-a1i/archify) ([`docs/architecture.archify.json`](./docs/architecture.archify.json)). Left-to-right: a target repository or git PR diff feeds the zero-dependency Python CLI (**Phase-0 Profiler & Router** + **25-rule Static Pre-Scanner** + **Bundle & Slice Engine**, also packaged as [`action.yml`](./action.yml) and [`.pre-commit-hooks.yaml`](./.pre-commit-hooks.yaml)) which slices **only** matched modules from `sequrity.md` (or uses standalone `sequrity-lite.md`) into any LLM or engineer to produce 7Q-gated fixes, GRC evidence, and redacted SARIF 2.1.0 / PR gates — continuously verified by 14-check CI.*
+*Generated and source-verified with [Archify](https://github.com/tt-a1i/archify) ([`docs/architecture.archify.json`](./docs/architecture.archify.json)). Left-to-right: a target repository or git PR diff feeds the zero-dependency Python CLI (**Phase-0 Profiler & Router** + **25-rule Static Pre-Scanner** + **Bundle & Slice Engine**, also packaged as [`action.yml`](./action.yml) and [`.pre-commit-hooks.yaml`](./.pre-commit-hooks.yaml)) which slices **only** matched modules from `sequrity.md` (or uses standalone `sequrity-lite.md`) into any LLM or engineer to produce 7Q-gated fixes, GRC evidence, and redacted SARIF 2.1.0 / PR gates — continuously verified by 15-check CI.*
 
 ---
 
@@ -47,7 +47,7 @@ Shipping secure, compliant software today breaks down along five predictable fau
 
 | Tier | Best For | Size / Est. Tokens | How to Run |
 |---|---|---:|---|
-| **Tier 1: [`sequrity-lite.md`](./sequrity-lite.md)** | `8K–64K` local/web LLMs, fast PR reviews, 60-sec pre-ship checks | `21 KB` / **`~5.2K` tok** | `curl -fsSL https://raw.githubusercontent.com/smolboon/sequrity/main/sequrity-lite.md -o sequrity-lite.md` |
+| **Tier 1: [`sequrity-lite.md`](./sequrity-lite.md)** | `8K–64K` local/web LLMs, fast PR reviews, 60-sec pre-ship checks | `21.6 KB` / **`~5.5K` tok** | `curl -fsSL https://raw.githubusercontent.com/smolboon/sequrity/main/sequrity-lite.md -o sequrity-lite.md` |
 | **Tier 2: [`scripts/sequrity_cli.py`](./scripts/sequrity_cli.py)** | **Optimal depth + speed** — auto-profiles your repo or PR diff, runs deterministic **25-rule SARIF 2.1.0** pre-scans, and builds custom bundles containing **ONLY** matched `§X.Y` & `9X.Y` modules (**~60–97% smaller**) | **`~6K–55K` tok** (PR- or repo-tailored) | `python3 scripts/sequrity_cli.py pr-bundle . --include-scan -o pr-sequrity-bundle.md` *(Python 3.10+ stdlib only, zero `pip install`)* |
 | **Tier 3: [`sequrity.md`](./sequrity.md)** | Full single-file drop-in reference for `≥200K–1M` LLMs, air-gapped teams, or manual slicing | `622 KB` / `~159K` tok | `curl -fsSL https://raw.githubusercontent.com/smolboon/sequrity/main/sequrity.md -o sequrity.md` |
 
@@ -61,12 +61,15 @@ Shipping secure, compliant software today breaks down along five predictable fau
 
 **GitHub Actions PR Gate (uses [`action.yml`](./action.yml) — SARIF 2.1.0 + Job Summary + optional PR bundle):**
 ```yaml
-- uses: smolboon/sequrity@v1.3.0   # pin to full 40-char commit SHA in production (§3.6)
+# This tree is v1.4.0. Pin the latest tagged release SHA (v1.3.0 until v1.4.0 is tagged).
+# `init` emits this pin. After tagging, update it with: git rev-parse v1.4.0
+- uses: smolboon/sequrity@904a8c77c5d99d07e7a368a01d391ed257ae08b6 # v1.3.0
   with:
-    mode: pr-gate                  # scan | pr-gate | bundle
+    mode: pr-gate                  # scan | pr-gate | bundle (unknown values exit 3)
     org-tier: startup              # startup | enterprise | regulated
     jurisdictions: EU,US-CA        # optional geo compliance overlays
-    fail-on: P1                    # P0 | P1 | P2 | P3 | none
+    fail-on: P1                    # P0 | P1 | P2 | P3 | none (case-insensitive)
+    allow-inconclusive: "false"   # true exits 0 on an inconclusive diff; verdict stays INCONCLUSIVE
     sarif-file: sequrity.sarif
 ```
 
@@ -124,6 +127,29 @@ sequrity_slice 9B.1  # EU & UK GDPR
 
 ---
 
+## Gate exit codes
+
+`scan`, Action mode `pr-gate`, and Action mode `scan` share one contract. A diff that examined nothing is not a pass.
+
+| Exit | Outcome | When |
+|---:|---|---|
+| 0 | pass | No finding at or above `--fail-on` / `fail-on`, and the scan covered at least one file |
+| 1 | finding | At least one finding at or above the threshold (`P0` is the highest) |
+| 2 | inconclusive | The scan covered 0 files, or the diff compared a ref to itself (`--base HEAD` on `HEAD`, or `--base main` while `main` is `HEAD`). The report says `INCONCLUSIVE` / `Not Tested` and never `PASS`. Fails the gate unless `--allow-inconclusive` or `allow-inconclusive: "true"` |
+| 3 | usage or infrastructure | Unknown `fail-on` or Action `mode`, a missing path, or git cannot resolve the requested ref |
+
+`fail-on` is case-insensitive (`p1` and `P1` are the same). `none` reports findings and exits 0 unless the scope is inconclusive.
+
+On `main` or `master`, `scan --changed-only` and `pr-gate` with no base compare `HEAD~1` and print a warning. That is one commit, not a full history scan. Pass `--base <ref>` for a merge range. Checkout needs `fetch-depth: 0` (or at least 2) or `HEAD~1` does not exist and the gate is inconclusive. An explicit base is never rewritten to `HEAD~1`.
+
+Untracked files are included only with `--include-untracked` / `include-untracked: "true"`.
+
+`bundle --include-scan` is not a gate. When findings are present and no threshold is set, the embedded heading is `REVIEW`, not `PASS`.
+
+`init` writes `uses: smolboon/sequrity@<40-char SHA> # <version>` using `RELEASE_PIN_SHA` and `RELEASE_PIN_VERSION` in [`scripts/sequrity_cli.py`](./scripts/sequrity_cli.py). Those constants are the latest **tagged** release at build time (currently v1.3.0 = `904a8c77c5d99d07e7a368a01d391ed257ae08b6`). When you cut a release, set them from `git rev-parse vX.Y.Z`.
+
+---
+
 ## What's Inside [`sequrity.md`](./sequrity.md)
 
 | Part | Coverage |
@@ -160,7 +186,7 @@ Verified automatically on every push and PR:
 - **Exhaustive Shell Slicer Proof:** `sequrity_slice` extracted directly from `sequrity.md` and verified line-for-line across all **130/130** sections (`13` Parts + `117` modules, `0` truncated/unbalanced fences)
 - **Live `§3.2` Secret Regex & `25`-Rule Pre-Scanner ReDoS Benchmarks:** all **32** `§3.2` patterns + all **25** CLI static pre-scanner rules mapped to real `sequrity.md` modules, tested against synthetic positives/negatives (incl. safe `yaml.SafeLoader`/`torch weights_only=True`/hardened `Dockerfile`/explicit CORS zero-FP proofs), and verified `<50ms` (actual `<1ms`) on 20 KB minified-JS input
 - **Code, Config & Live `rg` Execution:** 100% syntax pass across all `bash`/`python`/`yaml`/`json`/`xml` blocks + live piped-stdin `rg` commands (`0` `rc=2`, `0` self-hits). Command examples stay valid on ripgrep 14 and 15 (no nested brace globs; CI prints `rg --version`)
-- **100% CLI Routing, SARIF 2.1.0, Action & Pre-Commit Self-Audit:** 100% reachability of all security modules & all 36 GRC frameworks, **46** stdlib unit tests (5 repo archetypes, real `git diff` `pr-bundle`, secret redaction, SARIF 2.1.0, `.sequrityignore`/`--exclude-tests`, `explain`/`init`, `action.yml` end-to-end simulation, symlink/self-contamination & `--help` guards, TOC coordinate sync, ripgrep 14 glob guard, §2.8 seen-to-fail), zero `${{ }}` shell interpolation in `action.yml`, executable `.pre-commit-hooks.yaml`, and live `uses: ./` Action dogfooding
+- **100% CLI Routing, SARIF 2.1.0, Action & Pre-Commit Self-Audit:** 100% reachability of all security modules & all 36 GRC frameworks, **102** stdlib unit tests (5 repo archetypes, real `git diff` `pr-bundle`, secret redaction, SARIF 2.1.0, `.sequrityignore`/`--exclude-tests`, `explain`/`init`, four-state scan outcomes, seen-to-fail planted defects, seeded properties, `action.yml` end-to-end simulation, symlink/self-contamination & `--help` guards, TOC coordinate sync, ripgrep 14 glob guard, defensive-phrase guard on `§2.2`/`§2.3`, §2.8 seen-to-fail), zero `${{ }}` shell interpolation in `action.yml`, executable `.pre-commit-hooks.yaml`, and live `uses: ./` Action dogfooding
 
 ---
 

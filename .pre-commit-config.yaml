@@ -1,0 +1,11 @@
+# This repository runs its own sequrity-scan hook.
+# `repo: local` stays on disk: no clone and no network install.
+repos:
+  - repo: local
+    hooks:
+      - id: sequrity-scan
+        name: sequrity static pre-scan (P0 secrets and critical sinks)
+        entry: python3 scripts/sequrity_cli.py scan --fail-on P0 --files
+        language: system
+        types: [text]
+        pass_filenames: true

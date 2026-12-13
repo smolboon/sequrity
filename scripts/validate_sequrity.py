@@ -16,9 +16,10 @@ Verifies:
 12. CLI 100% security + 36/36 GRC routing coverage & 0-finding repo self-scan dogfooding
 13. Reusable action.yml & .pre-commit-hooks.yaml YAML, bash syntax, executable check, and zero input shell-interpolation audit
 14. All 25 CLI static pre-scanner rules map to real sequrity.md modules and pass 20 KB ReDoS latency (<50ms)
-15. §2.8 exists, stays inside 6 KB / 1,500 tokens, and contains no Controls line; §4.10 and §6.7–§6.9 reference §2.8
-16. Prompt G references §2.8 and §2.6, names pass/finding/inconclusive/error, and stays defensive; lite carries the same prompt
-17. Part 10.1 lists §4.10 and §8.3, and every scan-rule control tag is an ID that row actually names for the rule's module
+15. §2.2 and §2.3 reject offensive procedure phrases and keep defensive control markers
+16. §2.8 exists, stays inside 6 KB / 1,500 tokens, and contains no Controls line; §4.10 and §6.7–§6.9 reference §2.8
+17. Prompt G references §2.8 and §2.6, names pass/finding/inconclusive/error, and stays defensive; lite carries the same prompt
+18. Part 10.1 lists §4.10 and §8.3, and every scan-rule control tag is an ID that row actually names for the rule's module
 """
 from __future__ import annotations
 
@@ -47,6 +48,18 @@ VENDOR_PAT = re.compile(
     r"\b(claude|antigravity|codex|opencode|hermes|copilot|opus|sonnet|gemini|chatgpt)\b|CLAUDE\.md",
     re.IGNORECASE,
 )
+
+# Case-insensitive substrings. §2.2 and §2.3 must not teach these.
+# "evade" also matches "evasion".
+OFFENSIVE_PHRASE_RES: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (r"bypass", r"evasion", r"evade", r"payload", r"obfuscat", r"ladder")
+)
+DEFENSIVE_SECTION_MARKERS: dict[str, tuple[str, ...]] = {
+    "2.2": ("429", "block mode", "two independent techniques", "**Pass:**", "**Fail:**"),
+    "2.3": ("≥2 independent",),
+}
+LITE_CONTROL_HEADING = "### Edge, Request-Rate & Canonicalization Controls"
 
 
 def github_slug(heading_text: str) -> str:
@@ -380,11 +393,12 @@ def verify_secret_regex_suite(mod_32: str, errors: list[str]) -> tuple[int, floa
     return len(compiled), max_ms
 
 
-def verify_lite_edition(errors: list[str]) -> tuple[int, int]:
-    if not LITE_DOC.is_file():
+def verify_lite_edition(errors: list[str], lite_doc: Path | None = None) -> tuple[int, int]:
+    doc = LITE_DOC if lite_doc is None else lite_doc
+    if not doc.is_file():
         errors.append("sequrity-lite.md is missing")
         return 0, 0
-    txt = LITE_DOC.read_text(encoding="utf-8")
+    txt = doc.read_text(encoding="utf-8")
     lines = txt.splitlines()
     raw_bytes = len(txt.encode("utf-8"))
     est_tokens = raw_bytes // 4
@@ -408,8 +422,9 @@ def verify_lite_edition(errors: list[str]) -> tuple[int, int]:
     return len(lines), est_tokens
 
 
-def verify_workflows(errors: list[str]) -> int:
-    wf_files = sorted(WORKFLOWS_DIR.glob("*.y*ml")) if WORKFLOWS_DIR.is_dir() else []
+def verify_workflows(errors: list[str], workflows_dir: Path | None = None) -> int:
+    wf_dir = WORKFLOWS_DIR if workflows_dir is None else workflows_dir
+    wf_files = sorted(wf_dir.glob("*.y*ml")) if wf_dir.is_dir() else []
     if not wf_files:
         errors.append("No GitHub Actions workflows found in .github/workflows/")
         return 0
@@ -431,14 +446,17 @@ def verify_workflows(errors: list[str]) -> int:
     return len(wf_files)
 
 
-def verify_action_and_precommit(errors: list[str]) -> int:
+def verify_action_and_precommit(errors: list[str], root: Path | None = None) -> int:
     """Check 13: Audit reusable action.yml and .pre-commit-hooks.yaml for syntax & §3.6 security."""
+    base = ROOT if root is None else root
+    action_yml = base / "action.yml"
+    precommit_yml = base / ".pre-commit-hooks.yaml"
     checked = 0
-    if not ACTION_YML.is_file():
+    if not action_yml.is_file():
         errors.append("action.yml is missing")
     else:
         checked += 1
-        obj, err = load_yaml_obj(ACTION_YML.read_text(encoding="utf-8"))
+        obj, err = load_yaml_obj(action_yml.read_text(encoding="utf-8"))
         if err:
             errors.append(f"action.yml YAML error: {err[:120]}")
         elif isinstance(obj, dict):
@@ -453,12 +471,23 @@ def verify_action_and_precommit(errors: list[str]) -> int:
                     r = subprocess.run(["bash", "-n"], input=run_body, text=True, capture_output=True)
                     if r.returncode != 0:
                         errors.append(f"action.yml run bash syntax error: {r.stderr.strip()[:120]}")
+                    if not re.search(
+                        r"""known_modes\s*=\s*\{\s*["']scan["']\s*,\s*["']pr-gate["']\s*,\s*["']bundle["']\s*\}""",
+                        run_body,
+                    ):
+                        errors.append("action.yml: run step must contain a mode allowlist {scan, pr-gate, bundle}")
+                    if "unknown mode" not in run_body:
+                        errors.append("action.yml: run step must reject an unknown mode (exit 3)")
+                    if "unknown fail-on" not in run_body:
+                        errors.append("action.yml: run step must reject an unknown fail-on value (exit 3)")
+                    if "allow-inconclusive" not in run_body:
+                        errors.append("action.yml: run step must honor allow-inconclusive")
 
-    if not PRECOMMIT_YML.is_file():
+    if not precommit_yml.is_file():
         errors.append(".pre-commit-hooks.yaml is missing")
     else:
         checked += 1
-        obj, err = load_yaml_obj(PRECOMMIT_YML.read_text(encoding="utf-8"))
+        obj, err = load_yaml_obj(precommit_yml.read_text(encoding="utf-8"))
         if err:
             errors.append(f".pre-commit-hooks.yaml YAML error: {err[:120]}")
         elif not isinstance(obj, list) or not obj:
@@ -468,16 +497,77 @@ def verify_action_and_precommit(errors: list[str]) -> int:
                 if hook.get("language") != "script":
                     errors.append(f".pre-commit-hooks.yaml hook '{hook.get('id')}' should use language: script")
                 entry_bin = str(hook.get("entry", "")).split()[0]
-                target = ROOT / entry_bin
+                target = base / entry_bin
                 if not target.is_file() or not os.access(target, os.X_OK):
                     errors.append(f".pre-commit-hooks.yaml entry '{entry_bin}' is missing or not executable")
     return checked
 
 
-def verify_prose_section_refs(valid_modules: set[str], errors: list[str]) -> int:
+def offensive_phrase_hits(text: str) -> list[str]:
+    """Line hits for offensive procedure phrases. The message names the phrase, not the line."""
+    hits: list[str] = []
+    for i, line in enumerate(text.splitlines(), 1):
+        for pattern in OFFENSIVE_PHRASE_RES:
+            if pattern.search(line):
+                hits.append(f"L{i}: banned offensive phrase {pattern.pattern!r}")
+    return hits
+
+
+def lite_control_section(text: str) -> str | None:
+    """Body of the lite control-verification subsection, or None when the heading is absent."""
+    start = text.find(LITE_CONTROL_HEADING)
+    if start < 0:
+        return None
+    rest = text[start + len(LITE_CONTROL_HEADING) :]
+    nxt = len(rest)
+    for marker in ("\n### ", "\n## "):
+        at = rest.find(marker)
+        if at != -1:
+            nxt = min(nxt, at)
+    return text[start : start + len(LITE_CONTROL_HEADING) + nxt]
+
+
+def verify_defensive_section_phrases(
+    modules: dict[str, str],
+    errors: list[str],
+    lite_doc: Path | None = None,
+) -> int:
+    """Check 15: §2.2/§2.3 and the matching lite subsection stay defensive."""
+    checked = 0
+    for sid, markers in DEFENSIVE_SECTION_MARKERS.items():
+        body = modules.get(sid, "")
+        checked += 1
+        if not body:
+            errors.append(f"§{sid}: section missing for defensive-phrase check")
+            continue
+        for hit in offensive_phrase_hits(body):
+            errors.append(f"§{sid} {hit}")
+        for marker in markers:
+            if marker not in body:
+                errors.append(f"§{sid}: missing defensive marker {marker!r}")
+    lite = LITE_DOC if lite_doc is None else lite_doc
+    if lite.is_file():
+        checked += 1
+        section = lite_control_section(lite.read_text(encoding="utf-8"))
+        if section is None:
+            errors.append("sequrity-lite.md: missing edge/request-rate control subsection")
+        else:
+            for hit in offensive_phrase_hits(section):
+                errors.append(f"sequrity-lite.md control subsection {hit}")
+            for marker in ("429", "block", "**Pass:**", "**Fail:**"):
+                if marker not in section:
+                    errors.append(f"sequrity-lite.md control subsection: missing defensive marker {marker!r}")
+    return checked
+
+
+def verify_prose_section_refs(
+    valid_modules: set[str],
+    errors: list[str],
+    docs: tuple[Path, Path] | None = None,
+) -> int:
     sec_pat = re.compile(r"§((?:[1-8]|10)\.\d+|9[ABC]\.\d+)")
     checked = 0
-    for doc_path in (DOC, LITE_DOC):
+    for doc_path in ((DOC, LITE_DOC) if docs is None else docs):
         if not doc_path.is_file():
             continue
         in_code = False
@@ -495,7 +585,11 @@ def verify_prose_section_refs(valid_modules: set[str], errors: list[str]) -> int
     return checked
 
 
-def verify_cli_routing_rules_and_self_scan(modules: dict[str, str], errors: list[str]) -> tuple[int, float]:
+def verify_cli_routing_rules_and_self_scan(
+    modules: dict[str, str],
+    errors: list[str],
+    root: Path | None = None,
+) -> tuple[int, float]:
     cli_mods = {"3.1", "3.2", "3.7", "3.6", "8.6", "7.9", "7.10", "8.3", "8.9", "7.14", "7.15"}
     cli_grc: set[str] = set()
     for tl in cli.ORG_TIER_BASELINES.values():
@@ -535,7 +629,7 @@ def verify_cli_routing_rules_and_self_scan(modules: dict[str, str], errors: list
             errors.append(f"sequrity_cli.py SCAN_RULE {rule['id']} ReDoS breach ({ms:.1f}ms > 50ms)")
 
     # Dogfood static pre-scan against this repo itself (must produce 0 findings)
-    self_scan = cli.run_static_scan(ROOT)
+    self_scan = cli.run_static_scan(ROOT if root is None else root)
     if self_scan["total_findings"] > 0:
         errors.append(f"sequrity_cli.py self-scan reported {self_scan['total_findings']} finding(s) on repo: {self_scan['findings'][:3]}")
 
@@ -860,9 +954,18 @@ def control_tag_mismatches(playbook_text: str, catalog: dict[str, dict[str, obje
     return found
 
 
-def main() -> int:
+def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
+    """Run every validator check. `root` defaults to this repository.
+
+    Planted-defect tests pass a temp copy so each check can be seen to fail
+    without mutating the real tree.
+    """
+    tree = ROOT if root is None else root.resolve()
+    doc = tree / "sequrity.md"
+    lite_doc = tree / "sequrity-lite.md"
+    workflows_dir = tree / ".github" / "workflows"
     errors: list[str] = []
-    txt = DOC.read_text(encoding="utf-8")
+    txt = doc.read_text(encoding="utf-8")
     lines = txt.splitlines()
 
     # 1. Extract code blocks & headings
@@ -909,7 +1012,7 @@ def main() -> int:
 
     import sync_coordinates
 
-    _rewritten, coord_drifts, coord_struct, _coord_n = sync_coordinates.rewrite_text(txt, DOC)
+    _rewritten, coord_drifts, coord_struct, _coord_n = sync_coordinates.rewrite_text(txt, doc)
     if coord_struct:
         errors.extend(f"coordinate sync: {msg}" for msg in coord_struct)
     elif coord_drifts:
@@ -971,7 +1074,7 @@ def main() -> int:
                     rg_checked += 1
                     r = subprocess.run(
                         ["bash", "-c", s],
-                        cwd=str(ROOT),
+                        cwd=str(tree),
                         stdin=subprocess.DEVNULL,
                         capture_output=True,
                         text=True,
@@ -985,7 +1088,7 @@ def main() -> int:
                         errors.append(f"L{sl + offset}: rg self-hit on sequrity.md: {s[:80]}")
 
     # 6. Exhaustive `sequrity_slice` verification across ALL Parts & ALL H3 modules
-    parts, modules = cli.parse_playbook_sections(DOC)
+    parts, modules = cli.parse_playbook_sections(doc)
     errors.extend(section_28_errors(modules.get("2.8")))
     for module_id in LOCKIN_SECTION_28_IDS:
         errors.extend(lockin_section_28_ref_errors(module_id, modules.get(module_id)))
@@ -1000,7 +1103,7 @@ def main() -> int:
             for cid, expected in mapping.items():
                 r_sl = subprocess.run(
                     ["bash", "-c", f"{slice_def}\nsequrity_slice {cid}"],
-                    cwd=str(ROOT),
+                    cwd=str(tree),
                     capture_output=True,
                     text=True,
                 )
@@ -1021,10 +1124,10 @@ def main() -> int:
     regex_count, max_redos_ms = verify_secret_regex_suite(modules.get("3.2", ""), errors)
 
     # 8. Validate sequrity-lite.md
-    lite_lines, lite_toks = verify_lite_edition(errors)
+    lite_lines, lite_toks = verify_lite_edition(errors, lite_doc)
 
     # 9. Strict self-audit of .github/workflows/*.yml
-    wf_count = verify_workflows(errors)
+    wf_count = verify_workflows(errors, workflows_dir)
 
     # 10. Hygiene: zero unpinned actions/*@vN and zero LLM/vendor lock-in pre-10.3
     unpinned = re.findall(r"uses:\s*actions/[A-Za-z0-9_-]+@v\d+", txt)
@@ -1037,32 +1140,42 @@ def main() -> int:
             errors.append(f"L{i}: vendor/LLM lock-in term found outside Part 10.3: {line.strip()[:100]}")
 
     # 11. Prose §X.Y cross-reference integrity
-    sec_refs_checked = verify_prose_section_refs(set(modules.keys()), errors)
+    sec_refs_checked = verify_prose_section_refs(set(modules.keys()), errors, (doc, lite_doc))
+
+    # 15. §2.2/§2.3 and the lite control subsection reject offensive procedure phrases
+    defensive_sections_checked = verify_defensive_section_phrases(modules, errors, lite_doc)
 
     # 12 & 14. CLI 100% routing coverage, all 25 rules verified, ReDoS check & repo self-scan dogfooding
-    scan_rules_count, max_scan_ms = verify_cli_routing_rules_and_self_scan(modules, errors)
+    scan_rules_count, max_scan_ms = verify_cli_routing_rules_and_self_scan(modules, errors, tree)
 
-    # 15. §4.10 / §8.3 are in the Part 10.1 cross-walk, and rule tags are a subset of that module's claims
+    # 16. §4.10 / §8.3 are in the Part 10.1 cross-walk, and rule tags are a subset of that module's claims
     errors.extend(control_tag_mismatches(txt, cli.get_all_rule_catalog()))
 
     # 13. Reusable action.yml & .pre-commit-hooks.yaml security & syntax audit
-    integrations_checked = verify_action_and_precommit(errors)
+    integrations_checked = verify_action_and_precommit(errors, tree)
 
-    rg_ver = ripgrep_version()
-    print(
-        f"sequrity QA: {len(lines):,}L | {len(blocks)} blocks | {anchor_count} anchors | "
-        f"{coord_count} coords | {sec_refs_checked} §refs | syntax={counts} | rg_live={rg_checked} | "
-        f"rg={rg_ver!r} | "
-        f"slices={slices_verified}/{len(parts) + len(modules)} | "
-        f"regex={regex_count} ({max_redos_ms:.2f}ms) | scan_rules={scan_rules_count} ({max_scan_ms:.2f}ms) | "
-        f"lite={lite_lines}L (~{lite_toks:,} tok) | workflows={wf_count} | integrations={integrations_checked} | errors={len(errors)}"
-    )
-    if errors:
-        for e in errors:
-            print(f"  ERROR: {e}", file=sys.stderr)
-        return 1
-    print("ALL CHECKS PASSED.")
-    return 0
+    if report:
+        rg_ver = ripgrep_version()
+        print(
+            f"sequrity QA: {len(lines):,}L | {len(blocks)} blocks | {anchor_count} anchors | "
+            f"{coord_count} coords | {sec_refs_checked} §refs | syntax={counts} | rg_live={rg_checked} | "
+            f"rg={rg_ver!r} | "
+            f"slices={slices_verified}/{len(parts) + len(modules)} | "
+            f"regex={regex_count} ({max_redos_ms:.2f}ms) | scan_rules={scan_rules_count} ({max_scan_ms:.2f}ms) | "
+            f"lite={lite_lines}L (~{lite_toks:,} tok) | workflows={wf_count} | integrations={integrations_checked} | "
+            f"defensive_sections={defensive_sections_checked} | errors={len(errors)}"
+        )
+        if errors:
+            for e in errors:
+                print(f"  ERROR: {e}", file=sys.stderr)
+        else:
+            print("ALL CHECKS PASSED.")
+    return errors
+
+
+def main() -> int:
+    errors = run_checks(report=True)
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":
