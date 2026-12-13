@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""Unit tests for tightened P1 rules, signal hygiene, packaging, drop-in UX, doctor, and offline benchmark."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT))
+
+import _build_backend  # noqa: E402
+import sequrity_cli as cli  # noqa: E402
+
+
+def _write(base: Path, rel: str, content: str) -> Path:
+    p = base / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content, encoding="utf-8")
+    return p
+
+
+def _run_cli(argv: list[str]) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            rc = cli.main(argv)
+        except SystemExit as exc:
+            rc = int(exc.code) if isinstance(exc.code, int) else 1
+    return rc, out.getvalue(), err.getvalue()
+
+
+class TestTightenedRulesAndRouting(unittest.TestCase):
+    def test_seq_iac_002_allows_alb_443_80_and_egress_but_catches_sensitive_ports(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(
+                repo,
+                "infra/alb_clean.tf",
+                'resource "aws_security_group" "alb" {\n'
+                "  ingress {\n"
+                "    from_port = 443\n"
+                "    to_port = 443\n"
+                '    protocol = "tcp"\n'
+                '    cidr_blocks = ["0.0.0.0/0"]\n'
+                "  }\n"
+                "  ingress {\n"
+                "    from_port = 80\n"
+                "    to_port = 80\n"
+                '    protocol = "tcp"\n'
+                '    cidr_blocks = ["0.0.0.0/0"]\n'
+                "  }\n"
+                "  egress {\n"
+                "    from_port = 0\n"
+                "    to_port = 0\n"
+                '    protocol = "-1"\n'
+                '    cidr_blocks = ["0.0.0.0/0"]\n'
+                "  }\n"
+                "}\n"
+                'resource "aws_vpc_security_group_egress_rule" "out" {\n'
+                '  ip_protocol = "-1"\n'
+                '  cidr_ipv4 = "0.0.0.0/0"\n'
+                "}\n",
+            )
+            _write(
+                repo,
+                "infra/db_bad.tf",
+                'resource "aws_security_group" "db" {\n'
+                "  ingress {\n"
+                "    from_port = 5432\n"
+                "    to_port = 5432\n"
+                '    protocol = "tcp"\n'
+                '    cidr_blocks = ["0.0.0.0/0"]\n'
+                "  }\n"
+                "}\n"
+                'resource "aws_vpc_security_group_ingress_rule" "ssh" {\n'
+                "  from_port = 22\n"
+                "  to_port = 22\n"
+                '  ip_protocol = "tcp"\n'
+                '  cidr_ipv4 = "0.0.0.0/0"\n'
+                "}\n",
+            )
+            res = cli.run_static_scan(repo, only_rules={"SEQ-IAC-002"})
+            files = [f["file"] for f in res["findings"]]
+            self.assertEqual(files, ["infra/db_bad.tf", "infra/db_bad.tf"])
+
+    def test_seq_js_001_allows_dompurify_and_empty_reset_but_catches_raw_or_partial(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(
+                repo,
+                "src/clean.tsx",
+                "import DOMPurify from 'dompurify';\n"
+                "export const A = ({ h }: { h: string }) => <div dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(h) }} />;\n"
+                "export const B = ({ h }: { h: string }) => (\n"
+                "  <div dangerouslySetInnerHTML={{\n"
+                "    __html: sanitizeHtml(h),\n"
+                "  }} />\n"
+                ");\n"
+                "export function clear(el: HTMLElement) { el.innerHTML = ''; }\n",
+            )
+            _write(
+                repo,
+                "src/bad.tsx",
+                "export const Raw = ({ h }: { h: string }) => <div dangerouslySetInnerHTML={{ __html: h }} />;\n"
+                "export const Partial = ({ a, b }: { a: string; b: string }) => (\n"
+                "  <div dangerouslySetInnerHTML={{ __html: a + DOMPurify.sanitize(b) }} />\n"
+                ");\n"
+                "export function commentBypass(el: HTMLElement, x: string) { el.innerHTML = x; // DOMPurify.sanitize(x)\n}\n",
+            )
+            res = cli.run_static_scan(repo, only_rules={"SEQ-JS-001"})
+            self.assertEqual([f["file"] for f in res["findings"]], ["src/bad.tsx", "src/bad.tsx", "src/bad.tsx"])
+
+    def test_seq_auth_001_allows_pure_stateless_jwt_but_catches_stateful_hybrid_and_rails(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(
+                repo,
+                "ApiSecurity.java",
+                "class ApiSecurity {\n"
+                "  void cfg(HttpSecurity http) {\n"
+                "    http.csrf(AbstractHttpConfigurer::disable)\n"
+                "        .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))\n"
+                "        .oauth2ResourceServer(o -> o.jwt(Customizer.withDefaults()));\n"
+                "  }\n"
+                "}\n",
+            )
+            _write(
+                repo,
+                "HybridSecurity.java",
+                "class HybridSecurity {\n"
+                "  void cfg(HttpSecurity http) {\n"
+                "    http.csrf(c -> c.disable())\n"
+                "        .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))\n"
+                "        .oauth2Login(Customizer.withDefaults());\n"
+                "  }\n"
+                "}\n",
+            )
+            _write(
+                repo,
+                "CommentedStateless.java",
+                "class CommentedStateless {\n"
+                "  void cfg(HttpSecurity http) {\n"
+                "    // SessionCreationPolicy.STATELESS\n"
+                "    http.csrf().disable();\n"
+                "  }\n"
+                "}\n",
+            )
+            _write(
+                repo,
+                "cookies.rb",
+                "Rails.application.config.action_dispatch.cookies_serializer = :marshal\n",
+            )
+            res = cli.run_static_scan(repo, only_rules={"SEQ-AUTH-001"})
+            self.assertEqual(
+                sorted(f["file"] for f in res["findings"]),
+                ["CommentedStateless.java", "HybridSecurity.java", "cookies.rb"],
+            )
+
+    def test_signal_routing_avoids_monorepo_false_positives(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(
+                repo,
+                ".github/workflows/ci.yml",
+                "name: ci\non: push\npermissions: {}\njobs:\n  b:\n    runs-on: ubuntu-latest\n"
+                "    steps:\n      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11\n",
+            )
+            _write(
+                repo,
+                "App/Main.swift",
+                'import SwiftUI\n// Please select an option from the menu; upload icon preview; type erasure.\n',
+            )
+            _write(repo, "web/Button.tsx", 'export const Btn = () => <button aria-label="Close">x</button>;\n')
+            prof = cli.scan_repo(repo, org_tier="startup")
+            self.assertNotIn("payments_fintech", prof["signals"])
+            self.assertNotIn("banking_swift_dora", prof["signals"])
+            self.assertNotIn("sql_nosql_mq", prof["signals"])
+            self.assertNotIn("exec_file_ssrf", prof["signals"])
+            self.assertNotIn("gov_a11y_esg", prof["signals"])
+            self.assertNotIn("privacy_eu_us", prof["signals"])
+            self.assertIn("a11y_web", prof["signals"])
+            self.assertIn("9B.10", prof["compliance_candidates"])
+            self.assertNotIn("9B.11", prof["compliance_candidates"])
+            self.assertNotIn("9B.12", prof["compliance_candidates"])
+            self.assertNotIn("9C.4", prof["compliance_candidates"])
+            self.assertNotIn("9C.5", prof["compliance_candidates"])
+            self.assertNotIn("9C.6", prof["compliance_candidates"])
+
+    def test_validate_findings_rejects_bidi_override_in_prose(self) -> None:
+        finding = {
+            "fingerprint": "auth:bypass:a.py:1",
+            "verdict": "confirmed",
+            "trace": [
+                {"kind": "entrypoint", "file": "a.py", "line": 1},
+                {"kind": "sink", "file": "a.py", "line": 2},
+            ],
+            "severity": {"overall_severity": "high", "impact": {"score": "high"}},
+            "execution": {"observed_result": "Confirmed \u202e spoofed output"},
+            "remediation": {"strategy": "Enforce auth check.", "code_changes": [{"file_name": "a.py"}]},
+        }
+        errs = cli.validate_findings_document([finding])
+        self.assertTrue(any("observed_result" in e for e in errs), errs)
+
+
+class TestDropInUXDoctorAndPackaging(unittest.TestCase):
+    def test_init_drop_in_threat_model_org_context_and_ignores(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo, "package.json", '{"dependencies":{"next":"15.1.0"}}')
+            _write(repo, "Dockerfile", 'FROM node:22-alpine\nUSER node\nCMD ["node", "server.js"]\n')
+            rc, out, err = _run_cli([
+                "init",
+                str(repo),
+                "--drop-in",
+                "--drop-in-lite",
+                "--with-threat-model",
+                "--with-org-context",
+                "--update-ignores",
+            ])
+            self.assertEqual(rc, 0, err)
+            self.assertTrue((repo / "sequrity.md").is_file())
+            self.assertTrue((repo / "sequrity-lite.md").is_file())
+            self.assertTrue((repo / "THREAT-MODEL.md").is_file())
+            self.assertTrue((repo / ".security-audit" / "context.md").is_file())
+            self.assertIn(".security-ledger.json", (repo / ".gitignore").read_text(encoding="utf-8"))
+            self.assertIn("sequrity*.md", (repo / ".dockerignore").read_text(encoding="utf-8"))
+            self.assertIn("Next Step", out)
+
+            # Scaffolding must not pollute stack signals with unrelated stacks
+            prof = cli.scan_repo(repo)
+            self.assertNotIn("cloud_iam_iac", prof["signals"])
+            self.assertNotIn("exec_file_ssrf", prof["signals"])
+
+            # Running --update-ignores again must be idempotent (no duplicate lines)
+            gi_before = (repo / ".gitignore").read_text(encoding="utf-8")
+            rc2, out2, _ = _run_cli(["init", str(repo), "--update-ignores"])
+            self.assertEqual(rc2, 0)
+            self.assertIn("already up to date", out2)
+            self.assertEqual((repo / ".gitignore").read_text(encoding="utf-8"), gi_before)
+
+            # Symlink target must be rejected safely
+            outside = Path(td) / "outside.md"
+            outside.write_text("do not touch\n", encoding="utf-8")
+            (repo / "THREAT-MODEL.md").unlink()
+            os.symlink(outside, repo / "THREAT-MODEL.md")
+            rc_sym, _, err_sym = _run_cli(["init", str(repo), "--with-threat-model", "--force"])
+            self.assertEqual(rc_sym, 3)
+            self.assertIn("symlink", err_sym)
+            self.assertEqual(outside.read_text(encoding="utf-8"), "do not touch\n")
+
+    def test_doctor_reports_health_warnings_json_and_strict_exit_code(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo, "app.py", "pickle.loads(raw)\n")
+            _write(repo, ".security-audit/context.md", "## Bad Topic Without Signals\nSome note.\n")
+
+            rc_adv, out_json, err = _run_cli(["doctor", str(repo), "--json"])
+            self.assertEqual(rc_adv, 0, err)
+            data = json.loads(out_json)
+            self.assertGreater(data["summary"]["warn"], 0)
+            self.assertEqual(data["static_findings"]["by_severity"]["P0"], 1)
+            by_id = {c["id"]: c for c in data["checks"]}
+            self.assertEqual(by_id["gitignore"]["status"], "warn")
+            self.assertEqual(by_id["org_context"]["status"], "warn")
+            self.assertEqual(by_id["static_scan"]["status"], "warn")
+
+            # --strict exits 1 when warnings or P0/P1 leads exist
+            rc_strict, out_txt, _ = _run_cli(["doctor", str(repo), "--strict"])
+            self.assertEqual(rc_strict, 1)
+            self.assertIn("[WARN]", out_txt)
+
+            # After cleaning up, doctor --strict passes cleanly with exit 0
+            _write(repo, "app.py", "print('clean')\n")
+            _write(repo, ".security-audit/context.md", "## Auth\nSignals: auth, token\nEdge proxy verifies JWT.\n")
+            _run_cli(["init", str(repo), "--drop-in", "--update-ignores", "--force"])
+            rc_ok, out_ok, _ = _run_cli(["doctor", str(repo), "--strict"])
+            self.assertEqual(rc_ok, 0, out_ok)
+            self.assertIn("warn=0", out_ok)
+
+    def test_stdlib_pep517_backend_builds_valid_wheel_and_sdist(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td)
+            whl_name = _build_backend.build_wheel(str(out_dir))
+            whl_path = out_dir / whl_name
+            self.assertTrue(whl_path.is_file())
+            with zipfile.ZipFile(whl_path) as zf:
+                names = set(zf.namelist())
+                for required in (
+                    "sequrity/__init__.py",
+                    "sequrity/__main__.py",
+                    "sequrity/_cli.py",
+                    "sequrity/_data/sequrity.md",
+                    "sequrity/_data/sequrity-lite.md",
+                    f"{_build_backend.DIST_INFO}/METADATA",
+                    f"{_build_backend.DIST_INFO}/WHEEL",
+                    f"{_build_backend.DIST_INFO}/entry_points.txt",
+                    f"{_build_backend.DIST_INFO}/RECORD",
+                ):
+                    self.assertIn(required, names)
+                ep = zf.read(f"{_build_backend.DIST_INFO}/entry_points.txt").decode("utf-8")
+                self.assertIn("sequrity = sequrity.__main__:main", ep)
+
+            ed_dir = out_dir / "editable"
+            ed_dir.mkdir()
+            ed_name = _build_backend.build_editable(str(ed_dir))
+            with zipfile.ZipFile(ed_dir / ed_name) as zf:
+                self.assertIn("sequrity.pth", zf.namelist())
+
+            sdist_name = _build_backend.build_sdist(str(out_dir))
+            sdist_path = out_dir / sdist_name
+            self.assertTrue(sdist_path.is_file())
+            with tarfile.open(sdist_path, "r:gz") as tf:
+                snames = set(tf.getnames())
+                prefix = f"{_build_backend.NAME}-{_build_backend.VERSION}"
+                self.assertIn(f"{prefix}/pyproject.toml", snames)
+                self.assertIn(f"{prefix}/sequrity.md", snames)
+                self.assertIn(f"{prefix}/scripts/sequrity_cli.py", snames)
+
+    def test_python_m_sequrity_entrypoint_works(self) -> None:
+        res = subprocess.run(
+            [sys.executable, "-m", "sequrity", "doctor", str(ROOT), "--json"],
+            cwd=str(ROOT),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        data = json.loads(res.stdout)
+        self.assertEqual(data["target_name"], ROOT.name)
+        self.assertEqual(data["summary"]["warn"], 0)
+        self.assertEqual(data["static_findings"]["total"], 0)
+
+    def test_offline_benchmark_passes_with_100_percent_precision_and_recall(self) -> None:
+        sys.path.insert(0, str(ROOT / "bench"))
+        import sequrity_bench  # noqa: E402
+
+        report = sequrity_bench.run_all()
+        self.assertTrue(report["passed"], report)
+        self.assertEqual(report["suite_a_scanner"]["precision_pct"], 100.0)
+        self.assertEqual(report["suite_a_scanner"]["recall_pct"], 100.0)
+        self.assertEqual(report["suite_a_scanner"]["fp"], 0)
+        self.assertEqual(report["suite_a_scanner"]["fn"], 0)
+        self.assertEqual(report["suite_c_validator"]["catch_rate_pct"], 100.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

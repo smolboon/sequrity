@@ -39,6 +39,9 @@ jobs:
       - name: Run sequrity_cli unit tests
         run: python3 -m unittest discover -s tests -v
 
+      - name: Run offline precision and routing benchmark
+        run: python3 bench/sequrity_bench.py --strict
+
       - name: Dogfood reusable GitHub Action (uses ./)
         uses: ./
         with:

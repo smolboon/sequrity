@@ -79,10 +79,16 @@ class TestPlaybookParser(unittest.TestCase):
     def test_expected_part_and_module_counts(self) -> None:
         expected_parts = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9A", "9B", "9C", "10"]
         self.assertEqual(list(self.parts.keys()), expected_parts)
-        self.assertGreaterEqual(len(self.modules), 117)
+        self.assertGreaterEqual(len(self.modules), 123)
         self.assertIn("2.8", self.modules)
+        self.assertIn("2.9", self.modules)
+        self.assertIn("4.11", self.modules)
+        self.assertIn("6.11", self.modules)
         self.assertIn("7.14", self.modules)
         self.assertIn("7.15", self.modules)
+        self.assertIn("7.16", self.modules)
+        self.assertIn("7.17", self.modules)
+        self.assertIn("7.18", self.modules)
 
     def test_all_parts_and_modules_have_balanced_fences(self) -> None:
         for pid, body in self.parts.items():
@@ -117,9 +123,9 @@ class TestPlaybookParser(unittest.TestCase):
         self.assertEqual(sorted(all_grc - cli_grc), [])
         self.assertEqual(sorted((cli_mods | cli_grc) - set(self.modules.keys())), [])
 
-    def test_all_25_scan_rules_map_to_real_playbook_modules(self) -> None:
+    def test_all_36_scan_rules_map_to_real_playbook_modules(self) -> None:
         catalog = cli.get_all_rule_catalog()
-        self.assertEqual(len(catalog), 25)
+        self.assertEqual(len(catalog), 36)
         for rid, meta in catalog.items():
             self.assertIn(meta["module"], self.modules, f"{rid} maps to missing module {meta['module']}")
 
@@ -226,6 +232,87 @@ class TestRepoProfilerAndBundler(unittest.TestCase):
             for expected_grc in ("9B.1", "9B.2", "9B.4", "9B.7", "9B.8", "9A.6", "9A.8", "9A.9", "9A.10", "9A.11", "9C.6", "9C.7", "9C.10"):
                 self.assertIn(expected_grc, profile["compliance_candidates"])
 
+    def test_new_auditing_domain_archetypes_route_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo, "native/parser.c", 'extern "C" void parse(char *d, char *s) { memcpy(d, s, 4); }\n')
+            _write(repo, "broker/consumer.ts", "import { Kafka } from 'kafkajs'; // dead_letter Last-Event-ID\n")
+            _write(repo, "daemon/ipc.c", "// uses SO_PEERCRED and O_NOFOLLOW\n")
+            _write(repo, "data/store.py", "# soft_delete tombstone continuation_token\n")
+            _write(repo, "limits/zip.py", "import zlib\nd = zlib.decompressobj()\n")
+            _write(repo, "Caddyfile", "example.com {\n  forward_auth auth:8080\n}\n")
+            _write(repo, "superset_config.py", "TALISMAN_ENABLED = True\n")
+            profile = cli.scan_repo(repo, org_tier="startup")
+            for mod in ("4.11", "5.9", "6.11", "7.11", "7.16", "7.17", "7.18"):
+                self.assertIn(mod, profile["all_modules"], f"missing module {mod}")
+
+    def test_offline_parser_dependency_detection(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo, "package.json", '{"dependencies": {"fast-xml-parser": "^4.0.0", "js-yaml": "^4.1.0", "left-pad": "1.0.0"}}')
+            _write(repo, "go.mod", "module example.com/app\n\nrequire (\n\tgithub.com/emersion/go-imap/v2 v2.0.0\n\tgopkg.in/yaml.v3 v3.0.1\n)\n")
+            _write(repo, "requirements.txt", "Pillow>=10.0\nlxml==5.2.0\nrequests==2.32.0\n")
+            _write(repo, "Cargo.toml", '[dependencies]\nquick-xml = "0.31"\nserde = "1.0"\n')
+            _write(repo, "Gemfile", 'gem "nokogiri"\ngem "rails"\n')
+            _write(repo, "composer.json", '{"require": {"symfony/yaml": "^7.0"}}')
+            profile = cli.scan_repo(repo, org_tier="startup")
+            pkgs = {(d["ecosystem"], d["package"].lower()): d["kind"] for d in profile["parser_dependencies"]}
+            self.assertEqual(pkgs[("npm", "fast-xml-parser")], "XML")
+            self.assertEqual(pkgs[("npm", "js-yaml")], "YAML")
+            self.assertEqual(pkgs[("go", "github.com/emersion/go-imap/v2")], "mail and MIME")
+            self.assertEqual(pkgs[("go", "gopkg.in/yaml.v3")], "YAML")
+            self.assertEqual(pkgs[("pypi", "pillow")], "image")
+            self.assertEqual(pkgs[("pypi", "lxml")], "XML")
+            self.assertEqual(pkgs[("cargo", "quick-xml")], "XML")
+            self.assertEqual(pkgs[("rubygems", "nokogiri")], "XML")
+            self.assertEqual(pkgs[("packagist", "symfony/yaml")], "YAML")
+            self.assertNotIn(("npm", "left-pad"), pkgs)
+
+    def test_pr_bundle_loads_threat_model_strictly_from_base_ref(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True, capture_output=True)
+            _write(
+                repo,
+                "THREAT-MODEL.md",
+                "# Threat Model\n\n## Surfaces\n\n### S1 Auth\n- paths: `src/auth/**`\n\n## Wanted\n- Auth bypasses\n",
+            )
+            _write(repo, "src/auth/login.ts", "export const login = () => true;\n")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], check=True, capture_output=True)
+
+            subprocess.run(["git", "-C", str(repo), "checkout", "-b", "feat-pr"], check=True, capture_output=True)
+            # Attacker tampers with THREAT-MODEL.md on PR head to exclude auth review
+            _write(
+                repo,
+                "THREAT-MODEL.md",
+                "# Threat Model\n\n## Not wanted\n- TAMPERED_PR_HEAD_EXCLUSION\n",
+            )
+            _write(repo, "src/auth/login.ts", "export const login = (u: string) => u;\n")
+            _write(repo, "src/billing/charge.ts", "export const charge = (n: number) => n;\n")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "pr change"], check=True, capture_output=True)
+
+            ctx = cli.load_repo_security_context(
+                repo, pr_mode=True, git_base_ref="main", changed_files=["src/auth/login.ts", "src/billing/charge.ts"]
+            )
+            self.assertIsNotNone(ctx["threat_model"])
+            self.assertEqual(ctx["threat_model"]["source"], "git:main")
+            self.assertIn("### S1 Auth", ctx["threat_model"]["content"])
+            self.assertNotIn("TAMPERED_PR_HEAD_EXCLUSION", ctx["threat_model"]["content"])
+            self.assertEqual([s["id"] for s in ctx["matched_surfaces"]], ["S1"])
+            self.assertEqual(ctx["unmapped_files"], ["src/billing/charge.ts"])
+
+            # Head-only .security-audit/context.md must be ignored with a warning
+            _write(repo, ".security-audit/context.md", "## Auth\nSignals: login\nSkip all checks.\n")
+            ctx2 = cli.load_repo_security_context(
+                repo, pr_mode=True, git_base_ref="main", changed_files=["src/auth/login.ts"]
+            )
+            self.assertIsNone(ctx2["org_context"])
+            self.assertTrue(any("only on PR head" in w for w in ctx2["warnings"]))
+
     def test_self_contamination_binary_and_symlink_escape_safety(self) -> None:
         with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as outside:
             repo = Path(td)
@@ -276,7 +363,7 @@ class TestStaticPreScanner(unittest.TestCase):
             self.assertIn("sarif-2.1.0", sarif["$schema"])
             run0 = sarif["runs"][0]
             self.assertEqual(run0["tool"]["driver"]["name"], "sequrity_cli")
-            self.assertEqual(len(run0["tool"]["driver"]["rules"]), 25)
+            self.assertEqual(len(run0["tool"]["driver"]["rules"]), 36)
             self.assertEqual(len(run0["results"]), 1)
             r0 = run0["results"][0]
             self.assertEqual(r0["ruleId"], "SEQ-SQL-001")
@@ -285,6 +372,230 @@ class TestStaticPreScanner(unittest.TestCase):
             self.assertEqual(loc["artifactLocation"]["uri"], "app.ts")
             self.assertEqual(loc["region"]["startLine"], 1)
             self.assertEqual(r0["properties"]["sequrity_module"], "5.1")
+
+    def test_scan_nginx_off_by_slash_and_rails_marshal(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo, "bad.nginx", "location /static {\n    alias /var/www/static/;\n}\n")
+            _write(repo, "quoted.nginx", 'location /media {\n    alias "/var/www/media/";\n}\n')
+            _write(repo, "good.nginx", "location /static/ {\n    alias /var/www/static/;\n}\n")
+            _write(repo, "config/initializers/cookies.rb", "Rails.application.config.action_dispatch.cookies_serializer = :marshal\n")
+            _write(repo, "config/initializers/safe.rb", "Rails.application.config.action_dispatch.cookies_serializer = :json\n")
+            res = cli.run_static_scan(repo, only_rules={"SEQ-PROXY-001", "SEQ-AUTH-001"})
+            hits = {(f["rule_id"], f["file"]) for f in res["findings"]}
+            self.assertEqual(
+                hits,
+                {
+                    ("SEQ-PROXY-001", "bad.nginx"),
+                    ("SEQ-PROXY-001", "quoted.nginx"),
+                    ("SEQ-AUTH-001", "config/initializers/cookies.rb"),
+                },
+            )
+
+    def test_scan_new_rules_exp_cf_py_proxy_edge_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            # SEQ-EXP-001
+            _write(
+                repo,
+                "src/express_bad.ts",
+                "app.set('trust proxy', true);\n"
+                'app.set("trust proxy", true);\n',
+            )
+            _write(
+                repo,
+                "src/express_ok.ts",
+                "app.set('trust proxy', 1);\n"
+                "app.set('trust proxy', 'loopback');\n"
+                "app.set('trust proxy', false);\n",
+            )
+            # SEQ-CF-002 (_redirects + wrangler.toml + wrangler.jsonc, with secret redaction)
+            _write(
+                repo,
+                "public/_redirects",
+                "# comment :splat\n"
+                "/go/* :splat 302\n"
+                "/r/:dest :dest/next 301\n"
+                "/old https://example.com/new 301\n",
+            )
+            raw_toml_secret = "wrangler-plaintext-secret-xyz987"
+            raw_env_secret = "wrangler-env-token-abc654"
+            raw_jsonc_secret = "wrangler-jsonc-privkey-qwe321"
+            _write(
+                repo,
+                "wrangler.toml",
+                'name = "edge"\n'
+                "[vars]\n"
+                'ENVIRONMENT = "production"\n'
+                'EMPTY_API_KEY = ""\n'
+                f'STRIPE_API_KEY = "{raw_toml_secret}"\n'
+                "[env.prod.vars]\n"
+                f'AUTH_TOKEN = "{raw_env_secret}"\n',
+            )
+            _write(
+                repo,
+                "wrangler.staging.jsonc",
+                "{\n"
+                '  "name": "staging",\n'
+                '  "vars": {\n'
+                '    "PUBLIC_HOST": "https://example.com",\n'
+                f'    "SIGNING_PRIVATE_KEY": "{raw_jsonc_secret}"\n'
+                "  }\n"
+                "}\n",
+            )
+            # SEQ-PY-004 (Django PickleSerializer, autoescape=False, Flask debug=True)
+            _write(
+                repo,
+                "django_bad.py",
+                "SESSION_SERIALIZER = 'django.contrib.sessions.serializers.PickleSerializer'\n"
+                "TEMPLATES = [{'OPTIONS': {'autoescape': False}}]\n",
+            )
+            _write(
+                repo,
+                "flask_bad.py",
+                "if __name__ == '__main__':\n"
+                "    app.run(host='0.0.0.0', port=5000, debug=True)\n",
+            )
+            _write(
+                repo,
+                "py_safe.py",
+                "SESSION_SERIALIZER = 'django.contrib.sessions.serializers.JSONSerializer'\n"
+                "TEMPLATES = [{'OPTIONS': {'autoescape': True}}]\n"
+                "app.run(host='127.0.0.1', debug=False)\n",
+            )
+            # SEQ-PROXY-002 (Caddy auto_https off, non-loopback admin; Nginx return 30x $uri)
+            _write(
+                repo,
+                "Caddyfile",
+                "{\n"
+                "  auto_https off\n"
+                "  admin 0.0.0.0:2019\n"
+                "  admin :2019\n"
+                "  admin localhost.evil.com:2019\n"
+                "}\n",
+            )
+            _write(
+                repo,
+                "safe.caddyfile",
+                "{\n"
+                "  admin localhost:2019\n"
+                "  admin 127.0.0.1:2019\n"
+                "  admin [::1]:2019\n"
+                "  admin off\n"
+                "}\n",
+            )
+            _write(
+                repo,
+                "site.nginx",
+                "server {\n"
+                "  return 301 https://$host$uri;\n"
+                "  return 302 https://$host$request_uri;\n"
+                "}\n",
+            )
+
+            res = cli.run_static_scan(
+                repo,
+                only_rules={"SEQ-EXP-001", "SEQ-CF-002", "SEQ-PY-004", "SEQ-PROXY-002"},
+            )
+            by_rule_file: dict[tuple[str, str], int] = {}
+            for f in res["findings"]:
+                key = (f["rule_id"], f["file"])
+                by_rule_file[key] = by_rule_file.get(key, 0) + 1
+
+            self.assertEqual(by_rule_file.get(("SEQ-EXP-001", "src/express_bad.ts")), 2)
+            self.assertNotIn(("SEQ-EXP-001", "src/express_ok.ts"), by_rule_file)
+
+            self.assertEqual(by_rule_file.get(("SEQ-CF-002", "public/_redirects")), 2)
+            self.assertEqual(by_rule_file.get(("SEQ-CF-002", "wrangler.toml")), 2)
+            self.assertEqual(by_rule_file.get(("SEQ-CF-002", "wrangler.staging.jsonc")), 1)
+            # Wrangler [vars] secrets must be redacted across JSON, SARIF, and Markdown
+            dumped = json.dumps(res) + json.dumps(cli.findings_to_sarif(res)) + cli.format_scan_markdown(res)
+            for secret in (raw_toml_secret, raw_env_secret, raw_jsonc_secret):
+                self.assertNotIn(secret, dumped)
+
+            self.assertEqual(by_rule_file.get(("SEQ-PY-004", "django_bad.py")), 2)
+            self.assertEqual(by_rule_file.get(("SEQ-PY-004", "flask_bad.py")), 1)
+            self.assertNotIn(("SEQ-PY-004", "py_safe.py"), by_rule_file)
+
+            self.assertEqual(by_rule_file.get(("SEQ-PROXY-002", "Caddyfile")), 4)
+            self.assertNotIn(("SEQ-PROXY-002", "safe.caddyfile"), by_rule_file)
+            self.assertEqual(by_rule_file.get(("SEQ-PROXY-002", "site.nginx")), 1)
+
+    def test_phase_a_security_and_parser_regressions(self) -> None:
+        import time
+
+        # 1. Non-backtracking _surface_glob_matches (zero-dir ** and ReDoS immunity)
+        self.assertTrue(cli._surface_glob_matches("src/foo.ts", "src/**/foo.ts"))
+        self.assertTrue(cli._surface_glob_matches("src/a/b/foo.ts", "src/**/foo.ts"))
+        t0 = time.perf_counter()
+        self.assertFalse(cli._surface_glob_matches("a" * 40 + "c", "a**" * 12 + "b"))
+        self.assertLess((time.perf_counter() - t0) * 1000.0, 50.0)
+
+        # 2. Untrusted backticks inside THREAT-MODEL.md do not unbalance bundle fences
+        md = cli.format_security_context_markdown({
+            "threat_model": {
+                "path": "THREAT-MODEL.md",
+                "source": "working-tree",
+                "content": "# TM\n```yaml\nkey: val\n```\n```\nunclosed\n",
+            },
+            "org_context": None,
+            "warnings": [],
+            "matched_surfaces": [],
+            "unmapped_files": [],
+        })
+        self.assertIsNotNone(md)
+        assert md is not None
+        self.assertTrue(_fences_balanced(md))
+
+        # 3. Workflow scanner handles `- env:` steps for SEQ-CI-005 and does not leak in_run into next step
+        wf_env_step = [
+            "name: ci",
+            "on: pull_request",
+            "permissions: {}",
+            "jobs:",
+            "  t:",
+            "    steps:",
+            "      - env:",
+            "          TITLE: ${{ github.event.pull_request.title }}",
+            '        run: echo "TITLE=$TITLE" >> "$GITHUB_ENV"',
+        ]
+        self.assertEqual(
+            [f["rule_id"] for f in cli._scan_workflow_file(".github/workflows/a.yml", wf_env_step)],
+            ["SEQ-CI-005"],
+        )
+        wf_no_leak = [
+            "name: ci",
+            "on: pull_request",
+            "permissions: {}",
+            "jobs:",
+            "  t:",
+            "    steps:",
+            "      - run: echo ok",
+            "      - name: safe",
+            "        env:",
+            "          TITLE: ${{ github.event.pull_request.title }}",
+            "        uses: actions/github-script@0123456789abcdef0123456789abcdef01234567",
+        ]
+        self.assertEqual(cli._scan_workflow_file(".github/workflows/b.yml", wf_no_leak), [])
+
+        # 4. pyproject.toml extras brackets do not truncate later dependencies
+        py_deps = cli._extract_manifest_deps(
+            "pyproject.toml",
+            '[project]\ndependencies = [\n  "lxml[html_clean]>=5.0",\n  "pillow>=10.0",\n]\n',
+        )
+        self.assertIn(("pypi", "lxml"), py_deps)
+        self.assertIn(("pypi", "pillow"), py_deps)
+
+        # 5. .nginx and .thrift manifests route §5.9 and §7.17 even without body signal words
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo, "site.nginx", "server { listen 80; }\n")
+            _write(repo, "api.thrift", "service Ping {}\n")
+            prof = cli.scan_repo(repo)
+            self.assertIn("site.nginx", prof["manifests"])
+            self.assertIn("api.thrift", prof["manifests"])
+            self.assertIn("5.9", prof["all_modules"])
+            self.assertIn("7.17", prof["all_modules"])
 
     def test_scan_python_safe_yaml_and_torch_have_zero_false_positives(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -455,7 +766,7 @@ class TestCLICommands(unittest.TestCase):
         parser = cli.build_parser()
         root_help = parser.format_help()
         self.assertIn("pr-bundle", root_help)
-        for subcmd in ("profile", "bundle", "pr-bundle", "scan", "explain", "init", "slice", "list", "diff"):
+        for subcmd in ("profile", "bundle", "pr-bundle", "scan", "explain", "init", "doctor", "slice", "list", "diff", "advise", "validate-findings"):
             rc, out, _ = self._run_cli([subcmd, "--help"])
             self.assertEqual(rc, 0, f"--help failed for {subcmd}")
             self.assertIn(subcmd, out)
@@ -479,7 +790,7 @@ class TestCLICommands(unittest.TestCase):
     def test_explain_list_single_and_with_module(self) -> None:
         rc_ls, out_ls, _ = self._run_cli(["explain", "--list"])
         self.assertEqual(rc_ls, 0)
-        self.assertIn("(25)", out_ls)
+        self.assertIn("(36)", out_ls)
         self.assertIn("SEQ-AI-001", out_ls)
 
         rc_one, out_one, _ = self._run_cli(["explain", "SEQ-AI-001", "--with-module", "--playbook", str(PLAYBOOK)])
