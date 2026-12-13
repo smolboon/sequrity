@@ -4,9 +4,9 @@
 Verifies:
  1. Balanced code fences and Markdown table column consistency in sequrity.md
  2. 100% valid internal GFM #anchor links (0 broken)
- 3. Exact convergence of H2 & H3 L###-L### slicing coordinates
+ 3. Exact convergence of H2 & H3 L###-L### slicing coordinates (scripts/sync_coordinates.py --check)
  4. Syntax validation of all bash, python, yaml, json, and xml fenced blocks
- 5. Live piped-stdin execution of all standalone `rg` commands (0 rc=2, 0 sequrity.md self-hits)
+ 5. Live piped-stdin execution of all standalone `rg` commands (0 rc=2, 0 sequrity.md self-hits; ripgrep 14 and 15)
  6. Exhaustive verification of the `sequrity_slice` 1-liner extracted from sequrity.md across ALL Parts & H3 modules
  7. §3.2 Secret Regex Suite: compilation, synthetic positive/negative matches, and 20 KB ReDoS latency check (<50ms)
  8. sequrity-lite.md validation (balanced fences, tables, <15K token budget, 0 vendor lock-in pre-Attribution)
@@ -16,6 +16,7 @@ Verifies:
 12. CLI 100% security + 36/36 GRC routing coverage & 0-finding repo self-scan dogfooding
 13. Reusable action.yml & .pre-commit-hooks.yaml YAML, bash syntax, executable check, and zero input shell-interpolation audit
 14. All 25 CLI static pre-scanner rules map to real sequrity.md modules and pass 20 KB ReDoS latency (<50ms)
+15. Part 10.1 lists §4.10 and §8.3, and every scan-rule control tag is an ID that row actually names for the rule's module
 """
 from __future__ import annotations
 
@@ -52,6 +53,86 @@ def github_slug(heading_text: str) -> str:
     s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
     s = s.lower()
     return "".join(ch for ch in s if ch.isalnum() or ch in (" ", "-", "_")).replace(" ", "-")
+
+
+COORD_LINE_RE = re.compile(r"\]\(#([^)]+)\)\*{0,2}\s*(?:\|\s*[^|]+\|\s*|—\s*)`L(\d+)–L(\d+)`")
+_GLOB_ARG_RE = re.compile(r"(?:--glob|-g)\s+'([^']*)'|(?:--glob|-g)\s+\"([^\"]*)\"|(?:--glob|-g)\s+(\S+)")
+_NESTED_ALT_RE = re.compile(r"\{[^{}]*\{")
+
+
+def index_headings(lines: list[str]) -> dict[str, int]:
+    """Fence-aware GitHub slug -> 1-indexed heading line. Duplicate slugs get ``-N``."""
+    slug_to_line: dict[str, int] = {}
+    slug_counts: dict[str, int] = {}
+    in_code = False
+    for i, line in enumerate(lines, 1):
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        m = re.match(r"^(#{1,4})\s+(.+?)\s*$", line)
+        if not m:
+            continue
+        base = github_slug(m.group(2))
+        if base in slug_counts:
+            slug_counts[base] += 1
+            slug = f"{base}-{slug_counts[base]}"
+        else:
+            slug_counts[base] = 0
+            slug = base
+        slug_to_line[slug] = i
+    return slug_to_line
+
+
+def stale_coordinate_errors(lines: list[str], slug_to_line: dict[str, int] | None = None) -> tuple[list[str], int]:
+    """Check #3: documented range start equals the heading line, and the end is in-file."""
+    if slug_to_line is None:
+        slug_to_line = index_headings(lines)
+    errors: list[str] = []
+    coord_count = 0
+    in_code = False
+    for i, line in enumerate(lines, 1):
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        m_coord = COORD_LINE_RE.search(line)
+        if not m_coord:
+            continue
+        coord_count += 1
+        slug, doc_start, doc_end = m_coord.group(1), int(m_coord.group(2)), int(m_coord.group(3))
+        actual_start = slug_to_line.get(slug)
+        if actual_start != doc_start or doc_end < doc_start or doc_end > len(lines):
+            errors.append(
+                f"L{i}: stale line coordinate for #{slug}: documented L{doc_start}–L{doc_end}, actual start L{actual_start}"
+            )
+    return errors, coord_count
+
+
+def rg_line_has_nested_alternate(line: str) -> bool:
+    """True when an ``rg`` glob argument itself contains nested ``{...{...}...}``.
+
+    Ripgrep 14 rejects nested alternate groups. Braces in the search pattern
+    (for example ``\\{\\{\\{``) are not globs and are ignored.
+    """
+    if not line.strip().startswith("rg "):
+        return False
+    for match in _GLOB_ARG_RE.finditer(line):
+        glob = next(group for group in match.groups() if group is not None)
+        if _NESTED_ALT_RE.search(glob):
+            return True
+    return False
+
+
+def ripgrep_version() -> str:
+    rg = shutil.which("rg")
+    if not rg:
+        return "not-installed"
+    result = subprocess.run([rg, "--version"], capture_output=True, text=True)
+    line = (result.stdout or result.stderr or "").splitlines()
+    return line[0].strip() if line else "unknown"
 
 
 def load_yaml_obj(code: str) -> tuple[object | None, str | None]:
@@ -256,6 +337,17 @@ def verify_action_and_precommit(errors: list[str], root: Path | None = None) -> 
                     r = subprocess.run(["bash", "-n"], input=run_body, text=True, capture_output=True)
                     if r.returncode != 0:
                         errors.append(f"action.yml run bash syntax error: {r.stderr.strip()[:120]}")
+                    if not re.search(
+                        r"""known_modes\s*=\s*\{\s*["']scan["']\s*,\s*["']pr-gate["']\s*,\s*["']bundle["']\s*\}""",
+                        run_body,
+                    ):
+                        errors.append("action.yml: run step must contain a mode allowlist {scan, pr-gate, bundle}")
+                    if "unknown mode" not in run_body:
+                        errors.append("action.yml: run step must reject an unknown mode (exit 3)")
+                    if "unknown fail-on" not in run_body:
+                        errors.append("action.yml: run step must reject an unknown fail-on value (exit 3)")
+                    if "allow-inconclusive" not in run_body:
+                        errors.append("action.yml: run step must honor allow-inconclusive")
 
     if not precommit_yml.is_file():
         errors.append(".pre-commit-hooks.yaml is missing")
@@ -353,6 +445,324 @@ def verify_cli_routing_rules_and_self_scan(
     return len(catalog), max_scan_ms
 
 
+# Part 10.1 is the source of truth for which control IDs a module claims.
+# A rule tag matches only when that exact ID (ranges expanded) appears in a
+# cross-walk row whose section list includes the rule's module. A parent ID
+# does not grant its children, and a child ID does not satisfy a parent.
+_DASH = r"[\u2013\u2014-]"
+_FW_RE = re.compile(
+    r"NIST\s+SP\s+800-53|NIST\s+800-53|NIST\s+CSF|NIST\s+AI\s+RMF|"
+    r"ISO/IEC\s*27001|ISO\s*27001|ISO\s*27701|ISO\s*42001|SOC\s*2|"
+    r"FedRAMP|EU\s+AI\s+Act|EU\s+CRA|EU\s+CSRD|AU\s+ISM|VN\s+Decree(?:\s+356)?|"
+    r"NZISM|UK\s+CE|HIPAA|GDPR|CCPA|DPDPA|LGPD|PCI|DORA|SWIFT|NIS2|ITAR|"
+    r"\bEAR\b|TSA|TISAX|TPRM|CMMC|SOX|WCAG|\bCIS\b|SLSA|OWASP|\bCRA\b",
+    re.IGNORECASE,
+)
+_FW_CANON = {
+    "nist sp 800-53": "NIST-800-53",
+    "nist 800-53": "NIST-800-53",
+    "nist csf": "NIST-CSF",
+    "nist ai rmf": "NIST-AI",
+    "iso/iec 27001": "ISO27001",
+    "iso 27001": "ISO27001",
+    "iso 27701": "ISO27701",
+    "iso 42001": "ISO42001",
+    "soc 2": "SOC2",
+    "soc2": "SOC2",
+    "fedramp": "FedRAMP",
+    "eu ai act": "EU-AI-Act",
+    "eu cra": "CRA",
+    "eu csrd": "CSRD",
+    "au ism": "AU-ISM",
+    "vn decree": "VN-PDPL",
+    "vn decree 356": "VN-PDPL",
+    "nzism": "NZISM",
+    "uk ce": "UK-CE",
+    "hipaa": "HIPAA",
+    "gdpr": "GDPR",
+    "ccpa": "CCPA",
+    "dpdpa": "DPDPA",
+    "lgpd": "LGPD",
+    "pci": "PCI",
+    "dora": "DORA",
+    "swift": "SWIFT",
+    "nis2": "NIS2",
+    "itar": "ITAR",
+    "ear": "EAR",
+    "tsa": "TSA",
+    "tisax": "TISAX",
+    "tprm": "TPRM",
+    "cmmc": "CMMC",
+    "sox": "SOX",
+    "wcag": "WCAG",
+    "cis": "CIS",
+    "slsa": "SLSA",
+    "owasp": "OWASP",
+    "cra": "CRA",
+}
+_RULE_FW = {
+    "soc2": "SOC2",
+    "iso27001": "ISO27001",
+    "pci": "PCI",
+    "owasp": "OWASP",
+    "iso42001": "ISO42001",
+    "cra": "CRA",
+    "eu-ai-act": "EU-AI-Act",
+    "nist-csf": "NIST-CSF",
+    "nist-800-53": "NIST-800-53",
+    "nist-ai": "NIST-AI",
+    "cis": "CIS",
+    "slsa": "SLSA",
+    "gdpr": "GDPR",
+    "swift": "SWIFT",
+    "dora": "DORA",
+    "hipaa": "HIPAA",
+    "fedramp": "FedRAMP",
+    "cmmc": "CMMC",
+    "sox": "SOX",
+    "nis2": "NIS2",
+    "itar": "ITAR",
+    "ear": "EAR",
+    "au-ism": "AU-ISM",
+}
+_CROSSWALK_REQUIRED = ("4.10", "8.3")
+
+
+def canon_id(value: str) -> str:
+    text = value.strip().lower().replace("\u2013", "-").replace("\u2014", "-")
+    return re.sub(r"\s+", "", text)
+
+
+def _canon_fw_name(raw: str) -> str:
+    key = re.sub(r"\s+", " ", raw.strip().lower())
+    return _FW_CANON.get(key, raw.strip())
+
+
+def _bounded_ints(start: int, end: int) -> list[int] | None:
+    if end < start or end - start > 40:
+        return None
+    return list(range(start, end + 1))
+
+
+def _split_top_slashes(token: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    depth = 0
+    for ch in token:
+        if ch == "(":
+            depth += 1
+            buf.append(ch)
+        elif ch == ")":
+            depth = max(0, depth - 1)
+            buf.append(ch)
+        elif ch == "/" and depth == 0:
+            parts.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+    tail = "".join(buf).strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _expand_piece(piece: str, art: bool, annex: str | None) -> tuple[list[str], bool, str | None]:
+    token = piece.strip()
+    if not token:
+        return [], art, annex
+    # Incident-clock parentheticals (`72h`, `14d`, `1mo`) are not control IDs.
+    if re.fullmatch(r"\d+(?:\.\d+)?(?:h|d|mo|bd)", token, re.IGNORECASE):
+        return [], art, annex
+    if re.fullmatch(rf"\d+\s*{_DASH}\s*\d+d", token, re.IGNORECASE):
+        return [], art, annex
+    match = re.fullmatch(rf"A\.(\d+)\s*{_DASH}\s*A\.(\d+)", token, re.IGNORECASE)
+    if match:
+        nums = _bounded_ints(int(match.group(1)), int(match.group(2)))
+        if nums:
+            return [f"A.{n}" for n in nums], False, None
+    match = re.fullmatch(rf"(A\.\d+)\.(\d+)\s*{_DASH}\s*(\d+)", token, re.IGNORECASE)
+    if match:
+        nums = _bounded_ints(int(match.group(2)), int(match.group(3)))
+        if nums:
+            return [f"{match.group(1)}.{n}" for n in nums], False, None
+    match = re.fullmatch(rf"([A-Z]+)(\d+)\.(\d+)\s*{_DASH}\s*(\d+)\.(\d+)", token)
+    if match and match.group(2) == match.group(4):
+        nums = _bounded_ints(int(match.group(3)), int(match.group(5)))
+        if nums:
+            return [f"{match.group(1)}{match.group(2)}.{n}" for n in nums], False, None
+    match = re.fullmatch(rf"([A-Za-z]+)-(\d+)\s*{_DASH}\s*(\d+)", token)
+    if match:
+        nums = _bounded_ints(int(match.group(2)), int(match.group(3)))
+        if nums:
+            return [f"{match.group(1)}-{n}" for n in nums], False, None
+    match = re.fullmatch(rf"Art\.\s*(\d+)\s*{_DASH}\s*(\d+)", token, re.IGNORECASE)
+    if match:
+        nums = _bounded_ints(int(match.group(1)), int(match.group(2)))
+        if nums:
+            return [f"Art.{n}" for n in nums], True, None
+    match = re.fullmatch(rf"(\d+)\s*{_DASH}\s*(\d+)", token)
+    if match and art:
+        nums = _bounded_ints(int(match.group(1)), int(match.group(2)))
+        if nums:
+            return [f"Art.{n}" for n in nums], True, annex
+    match = re.fullmatch(r"(\d+)", token)
+    if match and art:
+        return [f"Art.{match.group(1)}"], True, annex
+    match = re.fullmatch(r"\((\d+)\)", token)
+    if match and annex:
+        return [f"{annex}({match.group(1)})"], art, annex
+    match = re.fullmatch(r"(Annex\s+I(?:\.[IVX]+)+)(\([^)]+\))?", token, re.IGNORECASE)
+    if match:
+        base = re.sub(r"\s+", " ", match.group(1))
+        return [f"{base}{match.group(2) or ''}"], False, base
+    match = re.fullmatch(r"Art\.\s*(\d+(?:\([^)]+\))*)", token, re.IGNORECASE)
+    if match:
+        return [f"Art.{match.group(1).replace(' ', '')}"], True, None
+    return [re.sub(r"\s+", " ", token)], False, None
+
+
+def _ids_in_span(span: str) -> list[str]:
+    groups = re.findall(r"`([^`]+)`", span)
+    if not groups:
+        return []
+    pieces: list[str] = []
+    for group in groups:
+        pieces.extend(_split_top_slashes(group))
+    found: list[str] = []
+    art = False
+    annex: str | None = None
+    for piece in pieces:
+        ids, art, annex = _expand_piece(piece, art, annex)
+        found.extend(ids)
+    return found
+
+
+def _claims_in_cell(cell: str) -> set[tuple[str, str]]:
+    hits = list(_FW_RE.finditer(cell))
+    claims: set[tuple[str, str]] = set()
+    for index, hit in enumerate(hits):
+        framework = _canon_fw_name(hit.group(0))
+        end = hits[index + 1].start() if index + 1 < len(hits) else len(cell)
+        ids = _ids_in_span(cell[hit.end() : end])
+        if ids:
+            claims.update((framework, cid) for cid in ids)
+        else:
+            claims.add((framework, "*"))
+    return claims
+
+
+def _modules_in_cell(cell: str) -> list[str]:
+    found: list[str] = []
+    pattern = re.compile(rf"§(\d+)\.(\d+)(?:\s*{_DASH}\s*(?:(\d+)\.)?(\d+))?")
+    for match in pattern.finditer(cell):
+        major = int(match.group(1))
+        start = int(match.group(2))
+        end_s = match.group(4)
+        if end_s is None:
+            found.append(f"{major}.{start}")
+            continue
+        end_major = match.group(3)
+        if end_major is not None and int(end_major) != major:
+            continue
+        nums = _bounded_ints(start, int(end_s))
+        if not nums:
+            continue
+        found.extend(f"{major}.{n}" for n in nums)
+    return found
+
+
+def _crosswalk_rows(text: str) -> list[list[str]]:
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("### 10.1 ")), None)
+    if start is None:
+        return []
+    rows: list[list[str]] = []
+    for line in lines[start + 1 :]:
+        if line.startswith("| **"):
+            rows.append([cell.strip() for cell in line.strip().strip("|").split("|")])
+        elif rows:
+            break
+    return rows
+
+
+def parse_crosswalk(text: str) -> tuple[dict[str, set[tuple[str, str]]], list[str]]:
+    """Map each playbook module to the control IDs Part 10.1 names for it.
+
+    ``(\"FRAMEWORK\", \"*\")`` means the row names that framework with no control ID.
+    """
+    rows = _crosswalk_rows(text)
+    if not rows:
+        return {}, ["Part 10.1 cross-walk table was not found"]
+    errors: list[str] = []
+    claims: dict[str, set[tuple[str, str]]] = {}
+    for cells in rows:
+        if len(cells) != 6:
+            label = cells[0][:60] if cells else "(empty)"
+            errors.append(f"Part 10.1 cross-walk row has {len(cells)} cells, expected 6: {label}")
+            continue
+        modules = _modules_in_cell(cells[1])
+        if not modules:
+            errors.append(f"Part 10.1 cross-walk row has no § sections: {cells[0][:60]}")
+            continue
+        cell_claims: set[tuple[str, str]] = set()
+        for cell in cells[2:5]:
+            cell_claims.update(_claims_in_cell(cell))
+        for module in modules:
+            claims.setdefault(module, set()).update(cell_claims)
+    return claims, errors
+
+
+def parse_rule_control_tags(controls: str) -> list[tuple[str, str]]:
+    tags: list[tuple[str, str]] = []
+    for part in re.split(r"\s*\|\s*", controls.strip()):
+        if not part:
+            continue
+        if ":" in part:
+            framework, cid = part.split(":", 1)
+            key = framework.strip().lower()
+            tags.append((_RULE_FW.get(key, framework.strip()), cid.strip()))
+        else:
+            key = part.strip().lower()
+            tags.append((_RULE_FW.get(key, part.strip()), ""))
+    return tags
+
+
+def tag_is_claimed(framework: str, cid: str, claimed: set[tuple[str, str]]) -> bool:
+    if cid == "":
+        return any(got_fw == framework and got_id == "*" for got_fw, got_id in claimed)
+    want = canon_id(cid)
+    return any(got_fw == framework and got_id != "*" and canon_id(got_id) == want for got_fw, got_id in claimed)
+
+
+def _format_tag(framework: str, cid: str) -> str:
+    return framework if not cid else f"{framework}:{cid}"
+
+
+def control_tag_mismatches(playbook_text: str, catalog: dict[str, dict[str, object]]) -> list[str]:
+    """Fail when §4.10 or §8.3 is absent, or a rule tag is not in its module's cross-walk claims."""
+    claims, errors = parse_crosswalk(playbook_text)
+    if not claims and errors:
+        return errors
+    found = list(errors)
+    for module in _CROSSWALK_REQUIRED:
+        concrete = {item for item in claims.get(module, set()) if item[1] != "*"}
+        if not concrete:
+            found.append(f"Part 10.1 cross-walk does not cover §{module}")
+    for rule_id in sorted(catalog):
+        meta = catalog[rule_id]
+        module = str(meta.get("module", ""))
+        owned = claims.get(module)
+        for framework, cid in parse_rule_control_tags(str(meta.get("controls", ""))):
+            shown = _format_tag(framework, cid)
+            if owned is None:
+                found.append(
+                    f"{rule_id} §{module} tag {shown} is not claimed by the Part 10.1 cross-walk (module not listed)"
+                )
+            elif not tag_is_claimed(framework, cid, owned):
+                found.append(f"{rule_id} §{module} tag {shown} is not claimed by the Part 10.1 cross-walk")
+    return found
+
+
 def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
     """Run every validator check. `root` defaults to this repository.
 
@@ -369,8 +779,6 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
 
     # 1. Extract code blocks & headings
     blocks: list[tuple[str, int, int, str]] = []
-    slug_to_line: dict[str, int] = {}
-    slug_counts: dict[str, int] = {}
     in_code = False
     lang = ""
     start_l = 0
@@ -388,24 +796,15 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
         if in_code:
             buf.append(line)
             continue
-        m = re.match(r"^(#{1,4})\s+(.+?)\s*$", line)
-        if m:
-            base = github_slug(m.group(2))
-            if base in slug_counts:
-                slug_counts[base] += 1
-                slug = f"{base}-{slug_counts[base]}"
-            else:
-                slug_counts[base] = 0
-                slug = base
-            slug_to_line[slug] = i
 
     if in_code:
         errors.append("Unbalanced fenced code block (odd number of ``` delimiters)")
 
+    slug_to_line = index_headings(lines)
+
     # 2. Validate all internal #anchor links + verify documented start lines in TOC/Slicing Table
     in_code = False
     anchor_count = 0
-    coord_count = 0
     for i, line in enumerate(lines, 1):
         if line.strip().startswith("```"):
             in_code = not in_code
@@ -417,15 +816,19 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
             anchor = m.group(1)
             if anchor not in slug_to_line:
                 errors.append(f"L{i}: broken internal anchor #{anchor}")
-        m_coord = re.search(r"\]\(#([^)]+)\)\*{0,2}\s*(?:\|\s*[^|]+\|\s*|—\s*)`L(\d+)–L(\d+)`", line)
-        if m_coord:
-            coord_count += 1
-            slug, doc_start, doc_end = m_coord.group(1), int(m_coord.group(2)), int(m_coord.group(3))
-            actual_start = slug_to_line.get(slug)
-            if actual_start != doc_start or doc_end < doc_start or doc_end > len(lines):
-                errors.append(
-                    f"L{i}: stale line coordinate for #{slug}: documented L{doc_start}–L{doc_end}, actual start L{actual_start}"
-                )
+    coord_errors, coord_count = stale_coordinate_errors(lines, slug_to_line)
+    errors.extend(coord_errors)
+
+    import sync_coordinates
+
+    _rewritten, coord_drifts, coord_struct, _coord_n = sync_coordinates.rewrite_text(txt, doc)
+    if coord_struct:
+        errors.extend(f"coordinate sync: {msg}" for msg in coord_struct)
+    elif coord_drifts:
+        errors.append(
+            f"TOC/slicing coordinate drift ({len(coord_drifts)} line(s)); "
+            "run: python3 scripts/sync_coordinates.py --write"
+        )
 
     # 3. Validate Markdown table column counts
     validate_markdown_tables(lines, "sequrity.md", errors)
@@ -472,6 +875,10 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
                 continue
             for offset, cl in enumerate(code.splitlines(), 1):
                 s = cl.strip()
+                if s.startswith("rg ") and rg_line_has_nested_alternate(s):
+                    errors.append(
+                        f"L{sl + offset}: rg glob uses a nested alternate group, which ripgrep 14 rejects: {s[:100]}"
+                    )
                 if s.startswith("rg ") and not s.endswith("\\"):
                     rg_checked += 1
                     r = subprocess.run(
@@ -543,13 +950,18 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
     # 12 & 14. CLI 100% routing coverage, all 25 rules verified, ReDoS check & repo self-scan dogfooding
     scan_rules_count, max_scan_ms = verify_cli_routing_rules_and_self_scan(modules, errors, tree)
 
+    # 15. §4.10 / §8.3 are in the Part 10.1 cross-walk, and rule tags are a subset of that module's claims
+    errors.extend(control_tag_mismatches(txt, cli.get_all_rule_catalog()))
+
     # 13. Reusable action.yml & .pre-commit-hooks.yaml security & syntax audit
     integrations_checked = verify_action_and_precommit(errors, tree)
 
     if report:
+        rg_ver = ripgrep_version()
         print(
             f"sequrity QA: {len(lines):,}L | {len(blocks)} blocks | {anchor_count} anchors | "
             f"{coord_count} coords | {sec_refs_checked} §refs | syntax={counts} | rg_live={rg_checked} | "
+            f"rg={rg_ver!r} | "
             f"slices={slices_verified}/{len(parts) + len(modules)} | "
             f"regex={regex_count} ({max_redos_ms:.2f}ms) | scan_rules={scan_rules_count} ({max_scan_ms:.2f}ms) | "
             f"lite={lite_lines}L (~{lite_toks:,} tok) | workflows={wf_count} | integrations={integrations_checked} | errors={len(errors)}"
@@ -565,6 +977,8 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
 def main() -> int:
     errors = run_checks(report=True)
     return 1 if errors else 0
+
+
 
 
 if __name__ == "__main__":

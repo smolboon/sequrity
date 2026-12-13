@@ -5,9 +5,9 @@ Rule fixtures are inert pattern-shaped samples. Nothing here is executed as a
 program, and secret-shaped tokens are assembled so this file does not contain
 a contiguous high-signal secret.
 
-Scan exit codes are asserted as 0 vs non-zero. A parallel change maps
-non-zero to 1 finding / 2 inconclusive / 3 usage error; this file does not
-pin those exact codes.
+The planted pre-commit sample is a finding, so the hook exits 1. A clean
+file exits 0. Exit 2 is inconclusive and exit 3 is a usage error; this
+hook test does not exercise those two.
 """
 from __future__ import annotations
 
@@ -493,9 +493,8 @@ class TestLocalPreCommitHook(unittest.TestCase):
                 capture_output=True,
                 text=True,
             )
-            # Non-zero means the planted sample was caught. Exact code 1 is the
-            # finding exit today; a parallel PR may keep that or renumber it.
-            self.assertNotEqual(bad.returncode, 0, bad.stdout + bad.stderr)
+            # Four-state contract: a finding at or above --fail-on exits 1.
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
             good = subprocess.run(
                 entry.split() + ["clean.py"],
                 cwd=tree,
