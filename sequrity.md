@@ -31,15 +31,15 @@ For **32K–128K LLMs** or **chat-only web UIs**, slice only the Parts you need 
 | **[Part 1](#part-1-phase-0--auto-repo-fingerprinting--adaptive-routing-matrix)** | Phase 0 — Auto-Repo Fingerprinting & Adaptive Routing Matrix | `L379–L585` | `21.3 KB` / `~5.4K` | `sed -n '379,585p' sequrity.md` |
 | **[Part 2](#part-2-core-execution-protocol--find-verify-fix--lock)** | Core Execution Protocol — Find, Verify, Fix & Lock | `L589–L931` | `45.4 KB` / `~11.5K` | `sed -n '589,931p' sequrity.md` |
 | **[Part 3](#part-3-attack-surface-secrets-leaks-shadow-apis-dnstls--supply-chain-hardening)** | Attack Surface, Secrets, Leaks, Shadow APIs, DNS/TLS & Supply-Chain Hardening | `L935–L1418` | `43.8 KB` / `~11.2K` | `sed -n '935,1418p' sequrity.md` |
-| **[Part 4](#part-4-authentication-authorization-identity--session-hardening)** | Authentication, Authorization, Identity & Session Hardening | `L1422–L2032` | `49.2 KB` / `~12.6K` | `sed -n '1422,2032p' sequrity.md` |
-| **[Part 5](#part-5-input-validation-safe-execution-fileegress-controls--http-protocol-hardening)** | Input Validation, Safe Execution, File/Egress Controls & HTTP Protocol Hardening | `L2036–L2761` | `53.7 KB` / `~13.7K` | `sed -n '2036,2761p' sequrity.md` |
-| **[Part 6](#part-6-client-side-browser-security-business-logic-race-conditions--edge-case-bugs)** | Client-Side Browser Security, Business Logic, Race Conditions & Edge-Case Bugs | `L2765–L3340` | `52.3 KB` / `~13.4K` | `sed -n '2765,3340p' sequrity.md` |
-| **[Part 7](#part-7-modern-apis-web-frameworks--mobile-application-hardening)** | Modern APIs, Web Frameworks & Mobile Application Hardening | `L3344–L4201` | `76.5 KB` / `~19.6K` | `sed -n '3344,4201p' sequrity.md` |
-| **[Part 8](#part-8-aillm-web3smart-contracts-cloudiam-kubernetes--enterprise-perimeter-hardening)** | AI/LLM, Web3/Smart Contracts, Cloud/IAM, Kubernetes & Enterprise Perimeter Hardening | `L4205–L4922` | `58.9 KB` / `~15.1K` | `sed -n '4205,4922p' sequrity.md` |
-| **[Part 9A](#part-9a-core-security-assurance-gov-cloud--sector-frameworks-13-frameworks)** | Core Security, Assurance, Gov-Cloud & Sector Frameworks (13 Frameworks) | `L4926–L5348` | `57.0 KB` / `~14.4K` | `sed -n '4926,5348p' sequrity.md` |
-| **[Part 9B](#part-9b-global-privacy-healthcare-hipaa-regional-grc-accessibility--sustainability-12-frameworks)** | Global Privacy, Healthcare (HIPAA), Regional GRC, Accessibility & Sustainability (12 Frameworks) | `L5352–L5768` | `58.1 KB` / `~14.7K` | `sed -n '5352,5768p' sequrity.md` |
-| **[Part 9C](#part-9c-ai-governance-financialpayments-productcritical-infra-security--export-controls-11-frameworks)** | AI Governance, Financial/Payments, Product/Critical-Infra Security & Export Controls (11 Frameworks) | `L5772–L6078` | `50.4 KB` / `~12.7K` | `sed -n '5772,6078p' sequrity.md` |
-| **[Part 10](#part-10-unified-security-to-compliance-cross-walk-100-coverage-index--attribution)** | Unified Security-to-Compliance Cross-Walk, 100% Coverage Index & Attribution | `L6082–L6141` | `13.5 KB` / `~3.4K` | `sed -n '6082,6141p' sequrity.md` |
+| **[Part 4](#part-4-authentication-authorization-identity--session-hardening)** | Authentication, Authorization, Identity & Session Hardening | `L1422–L2034` | `50.4 KB` / `~12.9K` | `sed -n '1422,2034p' sequrity.md` |
+| **[Part 5](#part-5-input-validation-safe-execution-fileegress-controls--http-protocol-hardening)** | Input Validation, Safe Execution, File/Egress Controls & HTTP Protocol Hardening | `L2038–L2763` | `53.7 KB` / `~13.7K` | `sed -n '2038,2763p' sequrity.md` |
+| **[Part 6](#part-6-client-side-browser-security-business-logic-race-conditions--edge-case-bugs)** | Client-Side Browser Security, Business Logic, Race Conditions & Edge-Case Bugs | `L2767–L3348` | `55.4 KB` / `~14.2K` | `sed -n '2767,3348p' sequrity.md` |
+| **[Part 7](#part-7-modern-apis-web-frameworks--mobile-application-hardening)** | Modern APIs, Web Frameworks & Mobile Application Hardening | `L3352–L4209` | `76.5 KB` / `~19.6K` | `sed -n '3352,4209p' sequrity.md` |
+| **[Part 8](#part-8-aillm-web3smart-contracts-cloudiam-kubernetes--enterprise-perimeter-hardening)** | AI/LLM, Web3/Smart Contracts, Cloud/IAM, Kubernetes & Enterprise Perimeter Hardening | `L4213–L4930` | `58.9 KB` / `~15.1K` | `sed -n '4213,4930p' sequrity.md` |
+| **[Part 9A](#part-9a-core-security-assurance-gov-cloud--sector-frameworks-13-frameworks)** | Core Security, Assurance, Gov-Cloud & Sector Frameworks (13 Frameworks) | `L4934–L5356` | `57.0 KB` / `~14.4K` | `sed -n '4934,5356p' sequrity.md` |
+| **[Part 9B](#part-9b-global-privacy-healthcare-hipaa-regional-grc-accessibility--sustainability-12-frameworks)** | Global Privacy, Healthcare (HIPAA), Regional GRC, Accessibility & Sustainability (12 Frameworks) | `L5360–L5776` | `58.1 KB` / `~14.7K` | `sed -n '5360,5776p' sequrity.md` |
+| **[Part 9C](#part-9c-ai-governance-financialpayments-productcritical-infra-security--export-controls-11-frameworks)** | AI Governance, Financial/Payments, Product/Critical-Infra Security & Export Controls (11 Frameworks) | `L5780–L6086` | `50.4 KB` / `~12.7K` | `sed -n '5780,6086p' sequrity.md` |
+| **[Part 10](#part-10-unified-security-to-compliance-cross-walk-100-coverage-index--attribution)** | Unified Security-to-Compliance Cross-Walk, 100% Coverage Index & Attribution | `L6090–L6149` | `13.5 KB` / `~3.4K` | `sed -n '6090,6149p' sequrity.md` |
 
 ---
 
@@ -78,7 +78,7 @@ For **32K–128K LLMs** or **chat-only web UIs**, slice only the Parts you need 
   - [3.5 Subdomain Takeover, DNS & TLS/Network Hardening](#35-subdomain-takeover-dns--tlsnetwork-hardening) — `L1195–L1254` (~1.8K)
   - [3.6 CI/CD Pipeline Hardening](#36-cicd-pipeline-hardening) — `L1258–L1352` (~1.8K)
   - [3.7 Software Supply-Chain & Regression Diffing](#37-software-supply-chain--regression-diffing) — `L1356–L1418` (~1.5K)
-- **[Part 4: Authentication, Authorization, Identity & Session Hardening](#part-4-authentication-authorization-identity--session-hardening)** — `L1422–L2032` (~12.6K)
+- **[Part 4: Authentication, Authorization, Identity & Session Hardening](#part-4-authentication-authorization-identity--session-hardening)** — `L1422–L2034` (~12.9K)
   - [4.1 Authentication Enforcement & Account Protection](#41-authentication-enforcement--account-protection) — `L1428–L1488` (~1.2K)
   - [4.2 Object & Function Level Authorization — BOLA / IDOR / BFLA](#42-object--function-level-authorization--bola--idor--bfla) — `L1492–L1543` (~1.1K)
   - [4.3 Session Lifecycle & Cookie Hardening](#43-session-lifecycle--cookie-hardening) — `L1547–L1599` (~1.1K)
@@ -88,102 +88,102 @@ For **32K–128K LLMs** or **chat-only web UIs**, slice only the Parts you need 
   - [4.7 Multi-Factor & Step-Up Authentication Hardening](#47-multi-factor--step-up-authentication-hardening) — `L1788–L1848` (~1.6K)
   - [4.8 Password Reset, Recovery & Email Verification](#48-password-reset-recovery--email-verification) — `L1852–L1907` (~1.1K)
   - [4.9 Rate Limiting, Anti-Automation & CAPTCHA Verification](#49-rate-limiting-anti-automation--captcha-verification) — `L1911–L1963` (~1.2K)
-  - [4.10 Auth & Access Control Regression Test Matrix](#410-auth--access-control-regression-test-matrix) — `L1967–L2032` (~1.3K)
-- **[Part 5: Input Validation, Safe Execution, File/Egress Controls & HTTP Protocol Hardening](#part-5-input-validation-safe-execution-fileegress-controls--http-protocol-hardening)** — `L2036–L2761` (~13.7K)
-  - [5.1 Database & Directory Query Safety (SQL, NoSQL, LDAP & XPath)](#51-database--directory-query-safety-sql-nosql-ldap--xpath) — `L2042–L2099` (~1.3K)
-  - [5.2 Subprocess, Expression & Media Converter Safety](#52-subprocess-expression--media-converter-safety) — `L2103–L2161` (~1.3K)
-  - [5.3 Server-Side Template Engine Hardening](#53-server-side-template-engine-hardening) — `L2165–L2217` (~1.0K)
-  - [5.4 Safe Serialization & Data Parsing](#54-safe-serialization--data-parsing) — `L2221–L2277` (~1.5K)
-  - [5.5 XML Parser Hardening (External Entity & DTD Prevention)](#55-xml-parser-hardening-external-entity--dtd-prevention) — `L2281–L2345` (~1.3K)
-  - [5.6 Filesystem Path Canonicalization & Archive Extraction Safety](#56-filesystem-path-canonicalization--archive-extraction-safety) — `L2349–L2420` (~1.3K)
-  - [5.7 Safe Outbound HTTP / Egress Architecture (SSRF Prevention)](#57-safe-outbound-http--egress-architecture-ssrf-prevention) — `L2424–L2507` (~1.3K)
-  - [5.8 Secure File Upload & Static Content Pipeline](#58-secure-file-upload--static-content-pipeline) — `L2511–L2569` (~1.2K)
-  - [5.9 HTTP Framing, Reverse-Proxy Cache & Host Header Hardening](#59-http-framing-reverse-proxy-cache--host-header-hardening) — `L2573–L2646` (~1.6K)
-  - [5.10 Automated Defensive Input-Validation & Security CI Matrix](#510-automated-defensive-input-validation--security-ci-matrix) — `L2650–L2761` (~1.7K)
-- **[Part 6: Client-Side Browser Security, Business Logic, Race Conditions & Edge-Case Bugs](#part-6-client-side-browser-security-business-logic-race-conditions--edge-case-bugs)** — `L2765–L3340` (~13.4K)
-  - [6.1 Cross-Site Scripting — Reflected, Stored & Blind XSS](#61-cross-site-scripting--reflected-stored--blind-xss) — `L2771–L2830` (~1.4K)
-  - [6.2 DOM-Based Vulnerabilities & Client-Side State](#62-dom-based-vulnerabilities--client-side-state) — `L2834–L2886` (~1.4K)
-  - [6.3 Cross-Site Request Forgery — CSRF](#63-cross-site-request-forgery--csrf) — `L2890–L2943` (~1.5K)
-  - [6.4 Cross-Origin Resource Sharing — CORS](#64-cross-origin-resource-sharing--cors) — `L2947–L3002` (~1.1K)
-  - [6.5 Clickjacking & UI Redressing](#65-clickjacking--ui-redressing) — `L3006–L3044` (~900)
-  - [6.6 Open Redirects & URL Parsing Differentials](#66-open-redirects--url-parsing-differentials) — `L3048–L3105` (~1.2K)
-  - [6.7 Business Logic Flaws](#67-business-logic-flaws) — `L3109–L3173` (~1.6K)
-  - [6.8 Race Conditions & Concurrency Bugs — TOCTOU](#68-race-conditions--concurrency-bugs--toctou) — `L3177–L3225` (~1.3K)
-  - [6.9 Exceptional Conditions, Fail-Open & Logic Edge Cases](#69-exceptional-conditions-fail-open--logic-edge-cases) — `L3229–L3278` (~1.1K)
-  - [6.10 High-Signal Miscellaneous Bugs & Security Headers Baseline](#610-high-signal-miscellaneous-bugs--security-headers-baseline) — `L3282–L3340` (~1.7K)
-- **[Part 7: Modern APIs, Web Frameworks & Mobile Application Hardening](#part-7-modern-apis-web-frameworks--mobile-application-hardening)** — `L3344–L4201` (~19.6K)
-  - [7.1 REST & SPA API Hardening](#71-rest--spa-api-hardening) — `L3350–L3394` (~1.3K)
-  - [7.2 GraphQL & Fintech GraphQL Hardening](#72-graphql--fintech-graphql-hardening) — `L3398–L3467` (~1.8K)
-  - [7.3 gRPC & WebSockets Hardening](#73-grpc--websockets-hardening) — `L3471–L3519` (~1.3K)
-  - [7.4 Next.js / React Full-Stack Hardening](#74-nextjs--react-full-stack-hardening) — `L3523–L3585` (~1.9K)
-  - [7.5 Node.js / Express / Fastify Hardening](#75-nodejs--express--fastify-hardening) — `L3589–L3638` (~1.2K)
-  - [7.6 Laravel / PHP Hardening](#76-laravel--php-hardening) — `L3642–L3687` (~1.0K)
-  - [7.7 Spring Boot / Java Hardening](#77-spring-boot--java-hardening) — `L3691–L3758` (~1.5K)
-  - [7.8 ASP.NET, SharePoint & NTLM Hardening](#78-aspnet-sharepoint--ntlm-hardening) — `L3762–L3814` (~1.4K)
-  - [7.9 Android APK Security Hardening](#79-android-apk-security-hardening) — `L3818–L3865` (~1.3K)
-  - [7.10 iOS IPA Security Hardening](#710-ios-ipa-security-hardening) — `L3869–L3916` (~1.3K)
-  - [7.11 Python Web Frameworks Hardening (FastAPI, Django & Flask)](#711-python-web-frameworks-hardening-fastapi-django--flask) — `L3920–L3967` (~1.2K)
-  - [7.12 Go, Rust & Async Worker / Queue Hardening (Go, Rust, Celery, BullMQ, Sidekiq)](#712-go-rust--async-worker--queue-hardening-go-rust-celery-bullmq-sidekiq) — `L3971–L4017` (~1.0K)
-  - [7.13 Desktop (Electron) & Browser Extension (MV3) Hardening](#713-desktop-electron--browser-extension-mv3-hardening) — `L4021–L4062` (~900)
-  - [7.14 Supabase, Firebase (BaaS) & Serverless / Edge Functions Hardening](#714-supabase-firebase-baas--serverless--edge-functions-hardening) — `L4066–L4123` (~1.6K)
-  - [7.15 Stack-Specific Security Lint & Verification Commands](#715-stack-specific-security-lint--verification-commands) — `L4127–L4201` (~800)
-- **[Part 8: AI/LLM, Web3/Smart Contracts, Cloud/IAM, Kubernetes & Enterprise Perimeter Hardening](#part-8-aillm-web3smart-contracts-cloudiam-kubernetes--enterprise-perimeter-hardening)** — `L4205–L4922` (~15.1K)
-  - [8.1 AI / LLM Application & Agent Security](#81-ai--llm-application--agent-security) — `L4211–L4301` (~2.5K)
-  - [8.2 RAG Pipelines, Embeddings & Vector Database Security](#82-rag-pipelines-embeddings--vector-database-security) — `L4305–L4366` (~1.1K)
-  - [8.3 Smart Contracts, Web3 & Token Safety Audits](#83-smart-contracts-web3--token-safety-audits) — `L4370–L4463` (~2.3K)
-  - [8.4 Cloud Storage, Metadata & Infrastructure Misconfiguration](#84-cloud-storage-metadata--infrastructure-misconfiguration) — `L4467–L4520` (~1.7K)
-  - [8.5 Cloud IAM Privilege Escalation & Post-Credential Defense](#85-cloud-iam-privilege-escalation--post-credential-defense) — `L4524–L4595` (~1.5K)
-  - [8.6 Kubernetes & Container Security Hardening](#86-kubernetes--container-security-hardening) — `L4599–L4697` (~1.8K)
-  - [8.7 Enterprise Identity Providers — M365/Entra ID & Okta Hardening](#87-enterprise-identity-providers--m365entra-id--okta-hardening) — `L4701–L4778` (~1.6K)
-  - [8.8 Enterprise Perimeter Appliances — VMware vCenter, SSL VPNs & CISA KEV Watchlist](#88-enterprise-perimeter-appliances--vmware-vcenter-ssl-vpns--cisa-kev-watchlist) — `L4782–L4838` (~1.2K)
-  - [8.9 Cloud, K8s, AI & Web3 Automated Verification & CI Gates](#89-cloud-k8s-ai--web3-automated-verification--ci-gates) — `L4842–L4922` (~1.1K)
-- **[Part 9A: Core Security, Assurance, Gov-Cloud & Sector Frameworks (13 Frameworks)](#part-9a-core-security-assurance-gov-cloud--sector-frameworks-13-frameworks)** — `L4926–L5348` (~14.4K)
-  - [9A.0 Precedence, Conflict Resolver, SLA Merge & 2026–2027 Cutover Watchlist](#9a0-precedence-conflict-resolver-sla-merge--20262027-cutover-watchlist) — `L4933–L5012` (~3.2K)
-  - [9A.1 ISO/IEC 27001:2022](#9a1-isoiec-270012022) — `L5016–L5038` (~800)
-  - [9A.2 SOC 2 (AICPA TSC)](#9a2-soc-2-aicpa-tsc) — `L5042–L5064` (~900)
-  - [9A.3 NIST CSF 2.0](#9a3-nist-csf-20) — `L5068–L5091` (~800)
-  - [9A.4 NIST SP 800-53 Rev 5](#9a4-nist-sp-800-53-rev-5) — `L5095–L5115` (~700)
-  - [9A.5 CIS Controls v8](#9a5-cis-controls-v8) — `L5119–L5139` (~700)
-  - [9A.6 UK Cyber Essentials & CE Plus](#9a6-uk-cyber-essentials--ce-plus) — `L5143–L5166` (~1.0K)
-  - [9A.7 Third-Party Risk Management (TPRM)](#9a7-third-party-risk-management-tprm) — `L5170–L5191` (~800)
-  - [9A.8 FedRAMP (CR26 / 20x / OSCAL)](#9a8-fedramp-cr26--20x--oscal) — `L5195–L5218` (~900)
-  - [9A.9 CMMC 2.0](#9a9-cmmc-20) — `L5222–L5244` (~900)
-  - [9A.10 Australian ISM & Essential Eight](#9a10-australian-ism--essential-eight) — `L5248–L5270` (~900)
-  - [9A.11 New Zealand ISM (NZISM)](#9a11-new-zealand-ism-nzism) — `L5274–L5296` (~800)
-  - [9A.12 SOX ITGC (SOX 404)](#9a12-sox-itgc-sox-404) — `L5300–L5322` (~1.0K)
-  - [9A.13 TISAX (VDA ISA / Automotive)](#9a13-tisax-vda-isa--automotive) — `L5326–L5348` (~900)
-- **[Part 9B: Global Privacy, Healthcare (HIPAA), Regional GRC, Accessibility & Sustainability (12 Frameworks)](#part-9b-global-privacy-healthcare-hipaa-regional-grc-accessibility--sustainability-12-frameworks)** — `L5352–L5768` (~14.7K)
-  - [9B.0 Global Privacy Matrix, Accessibility/ESG Quick-Ref & Universal Privacy-by-Design Baseline](#9b0-global-privacy-matrix-accessibilityesg-quick-ref--universal-privacy-by-design-baseline) — `L5358–L5434` (~2.9K)
-  - [9B.1 EU & UK GDPR](#9b1-eu--uk-gdpr) — `L5438–L5462` (~1.1K)
-  - [9B.2 California CCPA / CPRA](#9b2-california-ccpa--cpra) — `L5466–L5490` (~1.1K)
-  - [9B.3 ISO/IEC 27701:2025 (PIMS)](#9b3-isoiec-277012025-pims) — `L5494–L5515` (~900)
-  - [9B.4 India DPDPA](#9b4-india-dpdpa) — `L5519–L5542` (~1.1K)
-  - [9B.5 Brazil LGPD](#9b5-brazil-lgpd) — `L5546–L5561` (~700)
-  - [9B.6 Vietnam PDPL (Law No. 91/2025/QH15)](#9b6-vietnam-pdpl-law-no-912025qh15) — `L5565–L5581` (~800)
-  - [9B.7 Saudi Arabia GRC (NCA ECC, PDPL, SAMA, CST)](#9b7-saudi-arabia-grc-nca-ecc-pdpl-sama-cst) — `L5585–L5607` (~800)
-  - [9B.8 UAE GRC (Federal PDPL, DIFC, ADGM, CBUAE, Health)](#9b8-uae-grc-federal-pdpl-difc-adgm-cbuae-health) — `L5611–L5645` (~900)
-  - [9B.9 US HIPAA (Privacy, Security & Breach Rules — 45 CFR 160/164)](#9b9-us-hipaa-privacy-security--breach-rules--45-cfr-160164) — `L5649–L5683` (~1.6K)
-  - [9B.10 WCAG 2.2 Web Accessibility](#9b10-wcag-22-web-accessibility) — `L5687–L5724` (~1.1K)
-  - [9B.11 US Section 508 ICT Accessibility](#9b11-us-section-508-ict-accessibility) — `L5728–L5742` (~700)
-  - [9B.12 EU CSRD (Sustainability Reporting)](#9b12-eu-csrd-sustainability-reporting) — `L5746–L5768` (~1.0K)
-- **[Part 9C: AI Governance, Financial/Payments, Product/Critical-Infra Security & Export Controls (11 Frameworks)](#part-9c-ai-governance-financialpayments-productcritical-infra-security--export-controls-11-frameworks)** — `L5772–L6078` (~12.7K)
-  - [9C.0 Sector Matrix & Deep Verification Scan (Tracks 1–4)](#9c0-sector-matrix--deep-verification-scan-tracks-14) — `L5778–L5800` (~1.3K)
-  - [9C.1 EU AI Act (Reg. 2024/1689)](#9c1-eu-ai-act-reg-20241689) — `L5804–L5829` (~1.4K)
-  - [9C.2 ISO/IEC 42001:2023 (AIMS)](#9c2-isoiec-420012023-aims) — `L5833–L5852` (~700)
-  - [9C.3 NIST AI RMF 1.0](#9c3-nist-ai-rmf-10) — `L5856–L5874` (~700)
-  - [9C.4 PCI DSS v4.0.1](#9c4-pci-dss-v401) — `L5876–L5904` (~1.3K)
-  - [9C.5 EU DORA (Digital Operational Resilience Act)](#9c5-eu-dora-digital-operational-resilience-act) — `L5908–L5923` (~900)
-  - [9C.6 SWIFT CSP (Customer Security Programme)](#9c6-swift-csp-customer-security-programme) — `L5927–L5952` (~1.0K)
-  - [9C.7 EU Cyber Resilience Act (CRA — Reg. 2024/2847)](#9c7-eu-cyber-resilience-act-cra--reg-20242847) — `L5954–L5975` (~1.0K)
-  - [9C.8 EU NIS2 Directive](#9c8-eu-nis2-directive) — `L5979–L5998` (~900)
-  - [9C.9 US TSA Cybersecurity Directives (Pipeline/Rail/Transit OT/IT)](#9c9-us-tsa-cybersecurity-directives-pipelinerailtransit-otit) — `L6002–L6023` (~1.0K)
-  - [9C.10 US ITAR (USML / DDTC)](#9c10-us-itar-usml--ddtc) — `L6025–L6039` (~800)
-  - [9C.11 US EAR (CCL / BIS / Encryption 5D002)](#9c11-us-ear-ccl--bis--encryption-5d002) — `L6043–L6065` (~1.0K)
-  - [9C.12 Cross-Track Regression Lock-In & CI/CD Evidence Gates](#9c12-cross-track-regression-lock-in--cicd-evidence-gates) — `L6069–L6078` (~600)
-- **[Part 10: Unified Security-to-Compliance Cross-Walk, 100% Coverage Index & Attribution](#part-10-unified-security-to-compliance-cross-walk-100-coverage-index--attribution)** — `L6082–L6141` (~3.4K)
-  - [10.1 "Fix Once, Satisfy Many" — Technical Security ↔ GRC Control Cross-Walk](#101-fix-once-satisfy-many--technical-security--grc-control-cross-walk) — `L6084–L6099` (~1.4K)
-  - [10.2 Complete 100% Source Coverage Index (121 Upstream Modules + Modern Stack Expansions)](#102-complete-100-source-coverage-index-121-upstream-modules--modern-stack-expansions) — `L6103–L6125` (~1.4K)
-  - [10.3 Attribution, Provenance & Licensing](#103-attribution-provenance--licensing) — `L6129–L6141` (~600)
+  - [4.10 Auth & Access Control Regression Test Matrix](#410-auth--access-control-regression-test-matrix) — `L1967–L2034` (~1.6K)
+- **[Part 5: Input Validation, Safe Execution, File/Egress Controls & HTTP Protocol Hardening](#part-5-input-validation-safe-execution-fileegress-controls--http-protocol-hardening)** — `L2038–L2763` (~13.7K)
+  - [5.1 Database & Directory Query Safety (SQL, NoSQL, LDAP & XPath)](#51-database--directory-query-safety-sql-nosql-ldap--xpath) — `L2044–L2101` (~1.3K)
+  - [5.2 Subprocess, Expression & Media Converter Safety](#52-subprocess-expression--media-converter-safety) — `L2105–L2163` (~1.3K)
+  - [5.3 Server-Side Template Engine Hardening](#53-server-side-template-engine-hardening) — `L2167–L2219` (~1.0K)
+  - [5.4 Safe Serialization & Data Parsing](#54-safe-serialization--data-parsing) — `L2223–L2279` (~1.5K)
+  - [5.5 XML Parser Hardening (External Entity & DTD Prevention)](#55-xml-parser-hardening-external-entity--dtd-prevention) — `L2283–L2347` (~1.3K)
+  - [5.6 Filesystem Path Canonicalization & Archive Extraction Safety](#56-filesystem-path-canonicalization--archive-extraction-safety) — `L2351–L2422` (~1.3K)
+  - [5.7 Safe Outbound HTTP / Egress Architecture (SSRF Prevention)](#57-safe-outbound-http--egress-architecture-ssrf-prevention) — `L2426–L2509` (~1.3K)
+  - [5.8 Secure File Upload & Static Content Pipeline](#58-secure-file-upload--static-content-pipeline) — `L2513–L2571` (~1.2K)
+  - [5.9 HTTP Framing, Reverse-Proxy Cache & Host Header Hardening](#59-http-framing-reverse-proxy-cache--host-header-hardening) — `L2575–L2648` (~1.6K)
+  - [5.10 Automated Defensive Input-Validation & Security CI Matrix](#510-automated-defensive-input-validation--security-ci-matrix) — `L2652–L2763` (~1.7K)
+- **[Part 6: Client-Side Browser Security, Business Logic, Race Conditions & Edge-Case Bugs](#part-6-client-side-browser-security-business-logic-race-conditions--edge-case-bugs)** — `L2767–L3348` (~14.2K)
+  - [6.1 Cross-Site Scripting — Reflected, Stored & Blind XSS](#61-cross-site-scripting--reflected-stored--blind-xss) — `L2773–L2832` (~1.4K)
+  - [6.2 DOM-Based Vulnerabilities & Client-Side State](#62-dom-based-vulnerabilities--client-side-state) — `L2836–L2888` (~1.4K)
+  - [6.3 Cross-Site Request Forgery — CSRF](#63-cross-site-request-forgery--csrf) — `L2892–L2945` (~1.5K)
+  - [6.4 Cross-Origin Resource Sharing — CORS](#64-cross-origin-resource-sharing--cors) — `L2949–L3004` (~1.1K)
+  - [6.5 Clickjacking & UI Redressing](#65-clickjacking--ui-redressing) — `L3008–L3046` (~900)
+  - [6.6 Open Redirects & URL Parsing Differentials](#66-open-redirects--url-parsing-differentials) — `L3050–L3107` (~1.2K)
+  - [6.7 Business Logic Flaws](#67-business-logic-flaws) — `L3111–L3177` (~1.9K)
+  - [6.8 Race Conditions & Concurrency Bugs — TOCTOU](#68-race-conditions--concurrency-bugs--toctou) — `L3181–L3231` (~1.5K)
+  - [6.9 Exceptional Conditions, Fail-Open & Logic Edge Cases](#69-exceptional-conditions-fail-open--logic-edge-cases) — `L3235–L3286` (~1.4K)
+  - [6.10 High-Signal Miscellaneous Bugs & Security Headers Baseline](#610-high-signal-miscellaneous-bugs--security-headers-baseline) — `L3290–L3348` (~1.7K)
+- **[Part 7: Modern APIs, Web Frameworks & Mobile Application Hardening](#part-7-modern-apis-web-frameworks--mobile-application-hardening)** — `L3352–L4209` (~19.6K)
+  - [7.1 REST & SPA API Hardening](#71-rest--spa-api-hardening) — `L3358–L3402` (~1.3K)
+  - [7.2 GraphQL & Fintech GraphQL Hardening](#72-graphql--fintech-graphql-hardening) — `L3406–L3475` (~1.8K)
+  - [7.3 gRPC & WebSockets Hardening](#73-grpc--websockets-hardening) — `L3479–L3527` (~1.3K)
+  - [7.4 Next.js / React Full-Stack Hardening](#74-nextjs--react-full-stack-hardening) — `L3531–L3593` (~1.9K)
+  - [7.5 Node.js / Express / Fastify Hardening](#75-nodejs--express--fastify-hardening) — `L3597–L3646` (~1.2K)
+  - [7.6 Laravel / PHP Hardening](#76-laravel--php-hardening) — `L3650–L3695` (~1.0K)
+  - [7.7 Spring Boot / Java Hardening](#77-spring-boot--java-hardening) — `L3699–L3766` (~1.5K)
+  - [7.8 ASP.NET, SharePoint & NTLM Hardening](#78-aspnet-sharepoint--ntlm-hardening) — `L3770–L3822` (~1.4K)
+  - [7.9 Android APK Security Hardening](#79-android-apk-security-hardening) — `L3826–L3873` (~1.3K)
+  - [7.10 iOS IPA Security Hardening](#710-ios-ipa-security-hardening) — `L3877–L3924` (~1.3K)
+  - [7.11 Python Web Frameworks Hardening (FastAPI, Django & Flask)](#711-python-web-frameworks-hardening-fastapi-django--flask) — `L3928–L3975` (~1.2K)
+  - [7.12 Go, Rust & Async Worker / Queue Hardening (Go, Rust, Celery, BullMQ, Sidekiq)](#712-go-rust--async-worker--queue-hardening-go-rust-celery-bullmq-sidekiq) — `L3979–L4025` (~1.0K)
+  - [7.13 Desktop (Electron) & Browser Extension (MV3) Hardening](#713-desktop-electron--browser-extension-mv3-hardening) — `L4029–L4070` (~900)
+  - [7.14 Supabase, Firebase (BaaS) & Serverless / Edge Functions Hardening](#714-supabase-firebase-baas--serverless--edge-functions-hardening) — `L4074–L4131` (~1.6K)
+  - [7.15 Stack-Specific Security Lint & Verification Commands](#715-stack-specific-security-lint--verification-commands) — `L4135–L4209` (~800)
+- **[Part 8: AI/LLM, Web3/Smart Contracts, Cloud/IAM, Kubernetes & Enterprise Perimeter Hardening](#part-8-aillm-web3smart-contracts-cloudiam-kubernetes--enterprise-perimeter-hardening)** — `L4213–L4930` (~15.1K)
+  - [8.1 AI / LLM Application & Agent Security](#81-ai--llm-application--agent-security) — `L4219–L4309` (~2.5K)
+  - [8.2 RAG Pipelines, Embeddings & Vector Database Security](#82-rag-pipelines-embeddings--vector-database-security) — `L4313–L4374` (~1.1K)
+  - [8.3 Smart Contracts, Web3 & Token Safety Audits](#83-smart-contracts-web3--token-safety-audits) — `L4378–L4471` (~2.3K)
+  - [8.4 Cloud Storage, Metadata & Infrastructure Misconfiguration](#84-cloud-storage-metadata--infrastructure-misconfiguration) — `L4475–L4528` (~1.7K)
+  - [8.5 Cloud IAM Privilege Escalation & Post-Credential Defense](#85-cloud-iam-privilege-escalation--post-credential-defense) — `L4532–L4603` (~1.5K)
+  - [8.6 Kubernetes & Container Security Hardening](#86-kubernetes--container-security-hardening) — `L4607–L4705` (~1.8K)
+  - [8.7 Enterprise Identity Providers — M365/Entra ID & Okta Hardening](#87-enterprise-identity-providers--m365entra-id--okta-hardening) — `L4709–L4786` (~1.6K)
+  - [8.8 Enterprise Perimeter Appliances — VMware vCenter, SSL VPNs & CISA KEV Watchlist](#88-enterprise-perimeter-appliances--vmware-vcenter-ssl-vpns--cisa-kev-watchlist) — `L4790–L4846` (~1.2K)
+  - [8.9 Cloud, K8s, AI & Web3 Automated Verification & CI Gates](#89-cloud-k8s-ai--web3-automated-verification--ci-gates) — `L4850–L4930` (~1.1K)
+- **[Part 9A: Core Security, Assurance, Gov-Cloud & Sector Frameworks (13 Frameworks)](#part-9a-core-security-assurance-gov-cloud--sector-frameworks-13-frameworks)** — `L4934–L5356` (~14.4K)
+  - [9A.0 Precedence, Conflict Resolver, SLA Merge & 2026–2027 Cutover Watchlist](#9a0-precedence-conflict-resolver-sla-merge--20262027-cutover-watchlist) — `L4941–L5020` (~3.2K)
+  - [9A.1 ISO/IEC 27001:2022](#9a1-isoiec-270012022) — `L5024–L5046` (~800)
+  - [9A.2 SOC 2 (AICPA TSC)](#9a2-soc-2-aicpa-tsc) — `L5050–L5072` (~900)
+  - [9A.3 NIST CSF 2.0](#9a3-nist-csf-20) — `L5076–L5099` (~800)
+  - [9A.4 NIST SP 800-53 Rev 5](#9a4-nist-sp-800-53-rev-5) — `L5103–L5123` (~700)
+  - [9A.5 CIS Controls v8](#9a5-cis-controls-v8) — `L5127–L5147` (~700)
+  - [9A.6 UK Cyber Essentials & CE Plus](#9a6-uk-cyber-essentials--ce-plus) — `L5151–L5174` (~1.0K)
+  - [9A.7 Third-Party Risk Management (TPRM)](#9a7-third-party-risk-management-tprm) — `L5178–L5199` (~800)
+  - [9A.8 FedRAMP (CR26 / 20x / OSCAL)](#9a8-fedramp-cr26--20x--oscal) — `L5203–L5226` (~900)
+  - [9A.9 CMMC 2.0](#9a9-cmmc-20) — `L5230–L5252` (~900)
+  - [9A.10 Australian ISM & Essential Eight](#9a10-australian-ism--essential-eight) — `L5256–L5278` (~900)
+  - [9A.11 New Zealand ISM (NZISM)](#9a11-new-zealand-ism-nzism) — `L5282–L5304` (~800)
+  - [9A.12 SOX ITGC (SOX 404)](#9a12-sox-itgc-sox-404) — `L5308–L5330` (~1.0K)
+  - [9A.13 TISAX (VDA ISA / Automotive)](#9a13-tisax-vda-isa--automotive) — `L5334–L5356` (~900)
+- **[Part 9B: Global Privacy, Healthcare (HIPAA), Regional GRC, Accessibility & Sustainability (12 Frameworks)](#part-9b-global-privacy-healthcare-hipaa-regional-grc-accessibility--sustainability-12-frameworks)** — `L5360–L5776` (~14.7K)
+  - [9B.0 Global Privacy Matrix, Accessibility/ESG Quick-Ref & Universal Privacy-by-Design Baseline](#9b0-global-privacy-matrix-accessibilityesg-quick-ref--universal-privacy-by-design-baseline) — `L5366–L5442` (~2.9K)
+  - [9B.1 EU & UK GDPR](#9b1-eu--uk-gdpr) — `L5446–L5470` (~1.1K)
+  - [9B.2 California CCPA / CPRA](#9b2-california-ccpa--cpra) — `L5474–L5498` (~1.1K)
+  - [9B.3 ISO/IEC 27701:2025 (PIMS)](#9b3-isoiec-277012025-pims) — `L5502–L5523` (~900)
+  - [9B.4 India DPDPA](#9b4-india-dpdpa) — `L5527–L5550` (~1.1K)
+  - [9B.5 Brazil LGPD](#9b5-brazil-lgpd) — `L5554–L5569` (~700)
+  - [9B.6 Vietnam PDPL (Law No. 91/2025/QH15)](#9b6-vietnam-pdpl-law-no-912025qh15) — `L5573–L5589` (~800)
+  - [9B.7 Saudi Arabia GRC (NCA ECC, PDPL, SAMA, CST)](#9b7-saudi-arabia-grc-nca-ecc-pdpl-sama-cst) — `L5593–L5615` (~800)
+  - [9B.8 UAE GRC (Federal PDPL, DIFC, ADGM, CBUAE, Health)](#9b8-uae-grc-federal-pdpl-difc-adgm-cbuae-health) — `L5619–L5653` (~900)
+  - [9B.9 US HIPAA (Privacy, Security & Breach Rules — 45 CFR 160/164)](#9b9-us-hipaa-privacy-security--breach-rules--45-cfr-160164) — `L5657–L5691` (~1.6K)
+  - [9B.10 WCAG 2.2 Web Accessibility](#9b10-wcag-22-web-accessibility) — `L5695–L5732` (~1.1K)
+  - [9B.11 US Section 508 ICT Accessibility](#9b11-us-section-508-ict-accessibility) — `L5736–L5750` (~700)
+  - [9B.12 EU CSRD (Sustainability Reporting)](#9b12-eu-csrd-sustainability-reporting) — `L5754–L5776` (~1.0K)
+- **[Part 9C: AI Governance, Financial/Payments, Product/Critical-Infra Security & Export Controls (11 Frameworks)](#part-9c-ai-governance-financialpayments-productcritical-infra-security--export-controls-11-frameworks)** — `L5780–L6086` (~12.7K)
+  - [9C.0 Sector Matrix & Deep Verification Scan (Tracks 1–4)](#9c0-sector-matrix--deep-verification-scan-tracks-14) — `L5786–L5808` (~1.3K)
+  - [9C.1 EU AI Act (Reg. 2024/1689)](#9c1-eu-ai-act-reg-20241689) — `L5812–L5837` (~1.4K)
+  - [9C.2 ISO/IEC 42001:2023 (AIMS)](#9c2-isoiec-420012023-aims) — `L5841–L5860` (~700)
+  - [9C.3 NIST AI RMF 1.0](#9c3-nist-ai-rmf-10) — `L5864–L5882` (~700)
+  - [9C.4 PCI DSS v4.0.1](#9c4-pci-dss-v401) — `L5884–L5912` (~1.3K)
+  - [9C.5 EU DORA (Digital Operational Resilience Act)](#9c5-eu-dora-digital-operational-resilience-act) — `L5916–L5931` (~900)
+  - [9C.6 SWIFT CSP (Customer Security Programme)](#9c6-swift-csp-customer-security-programme) — `L5935–L5960` (~1.0K)
+  - [9C.7 EU Cyber Resilience Act (CRA — Reg. 2024/2847)](#9c7-eu-cyber-resilience-act-cra--reg-20242847) — `L5962–L5983` (~1.0K)
+  - [9C.8 EU NIS2 Directive](#9c8-eu-nis2-directive) — `L5987–L6006` (~900)
+  - [9C.9 US TSA Cybersecurity Directives (Pipeline/Rail/Transit OT/IT)](#9c9-us-tsa-cybersecurity-directives-pipelinerailtransit-otit) — `L6010–L6031` (~1.0K)
+  - [9C.10 US ITAR (USML / DDTC)](#9c10-us-itar-usml--ddtc) — `L6033–L6047` (~800)
+  - [9C.11 US EAR (CCL / BIS / Encryption 5D002)](#9c11-us-ear-ccl--bis--encryption-5d002) — `L6051–L6073` (~1.0K)
+  - [9C.12 Cross-Track Regression Lock-In & CI/CD Evidence Gates](#9c12-cross-track-regression-lock-in--cicd-evidence-gates) — `L6077–L6086` (~600)
+- **[Part 10: Unified Security-to-Compliance Cross-Walk, 100% Coverage Index & Attribution](#part-10-unified-security-to-compliance-cross-walk-100-coverage-index--attribution)** — `L6090–L6149` (~3.4K)
+  - [10.1 "Fix Once, Satisfy Many" — Technical Security ↔ GRC Control Cross-Walk](#101-fix-once-satisfy-many--technical-security--grc-control-cross-walk) — `L6092–L6107` (~1.4K)
+  - [10.2 Complete 100% Source Coverage Index (121 Upstream Modules + Modern Stack Expansions)](#102-complete-100-source-coverage-index-121-upstream-modules--modern-stack-expansions) — `L6111–L6133` (~1.4K)
+  - [10.3 Attribution, Provenance & Licensing](#103-attribution-provenance--licensing) — `L6137–L6149` (~600)
 
 </details>
 
@@ -1992,9 +1992,10 @@ rg -n --glob '!sequrity.md' '(test_idor|test_bola|test_session|test_jwt|test_mfa
 | **4.4 JWT / Crypto** | Algorithm pinning & claim validation | `alg:none`, HS256-with-pubkey, wrong `aud`/`iss`, missing `exp`, injected `jwk`/`kid` → `401` | P0 Block |
 | **4.5 OAuth / OIDC** | Exact `redirect_uri`, `state`, PKCE & verified email | Mutated `redirect_uri`, omitted/swapped `state`, missing `code_verifier`, replayed `code`, `email_verified:false` → `400`/`403` | P0/P1 Block |
 | **4.6 SAML 2.0** | Single-parser signature, Spring/Node replay & XXE | Stripped sig, XSW sibling, commented `NameID`, wrong `Audience`, replayed `ID`, `<!DOCTYPE>` → `401`/`400` | P0 Block |
-| **4.7 MFA / Passkey** | Server-side pre-MFA gate, atomic OTP & WebAuthn | Pre-MFA session hitting `/api/me` → `403`; 20 concurrent valid OTPs → `1` success; 6th bad OTP → `429`; WebAuthn `UV=0`/wrong `rpIdHash`/`signCount` rollback → `401` | P0 Block |
+| **4.7 MFA / Passkey** | Server-side pre-MFA gate, atomic OTP & WebAuthn | Pre-MFA session hitting `/api/me` → `403`; seeded rounds of 2–3 OTP claims, redeem offered twice, invariant `otp-claimed-once` ([§2.8](#28-deterministic-invariant-property--model-based-regression-testing-seen-to-fail-evidence)); 6th bad OTP → `429`; WebAuthn `UV=0`/wrong `rpIdHash`/`signCount` rollback → `401` | P0 Block |
 | **4.8 Recovery** | Canonical URL, bound single-use token & uniform msg | Spoofed `X-Forwarded-Host` ignored in queued mail; used/cross-email token → `400`; valid vs invalid email identical | P0/P1 Block |
 | **4.9 Rate / CAPTCHA** | Proxy-safe IP limit & fail-closed CAPTCHA | Spoofed `X-Forwarded-For` still hits `429`; omitted/empty/replayed/wrong-action CAPTCHA → `400`/`403` | P1 Block |
+| **Session / role sequence** | `no-privilege-after-downgrade` | Seeded model test on the real session component: login, role downgrade, token refresh, logout, reuse ([§2.8](#28-deterministic-invariant-property--model-based-regression-testing-seen-to-fail-evidence)). Shrink to a minimal repro and replay the seed twice. A scratch-copy plant that skips the downgrade check must fail this invariant, then pass after revert. `inconclusive` is never a pass | P0 Block |
 
 **Secure-by-Default Remediation**
 ```ts
@@ -2029,7 +2030,8 @@ describe("Auth & Access Control Security Invariants", () => {
 ```
 
 **Regression Lock-In**
-- Wire `npm run test:security` + Semgrep custom auth rules as required branch-protection checks in `.github/workflows/security-gate.yml` (hardened per [§3.6](#36-cicd-pipeline-hardening)).
+- Wire `npm run test:security` + Semgrep custom auth rules as required branch-protection checks in `.github/workflows/security-gate.yml` (hardened per [§3.6](#36-cicd-pipeline-hardening)). Include the seeded session/role sequence (`no-privilege-after-downgrade`) and the OTP interleaving (`otp-claimed-once`) from the matrix ([§2.8](#28-deterministic-invariant-property--model-based-regression-testing-seen-to-fail-evidence)).
+- Record the seed, shrink to a minimal repro, and replay that seed twice. Prove the check can fail: plant one defect in a scratch copy (skip the downgrade check, or drop the one-time OTP constraint), confirm the failure, revert, and confirm the pass. Never commit the plant. An `inconclusive` outcome is never a pass.
 
 ---
 
@@ -3132,7 +3134,7 @@ Audit checkout/billing pipelines, subscription/tier transitions, promo/referral 
 - [ ] Rate limits bind to account ID + trusted remote IP (`trust proxy` exact hop count); internal/staff/draft routes enforce global default-deny auth + RBAC.
 
 **Verification Proof & Severity**
-- Demonstrate concrete financial loss (goods/credits below canonical price), privacy/entitlement bypass, or repeatable abuse on a fresh account. Cosmetic UI quirks without server-side impact are non-findings.
+- Demonstrate concrete financial loss (goods/credits below canonical price), privacy/entitlement bypass, or repeatable abuse on a fresh account. Cosmetic UI quirks without server-side impact are non-findings. The case is the minimized seeded sequence in Regression Lock-In ([§2.8](#28-deterministic-invariant-property--model-based-regression-testing-seen-to-fail-evidence)); a check never seen to fail is `inconclusive`, not a pass.
 - **P0/Critical:** Free/underpriced checkout, forged payment webhook, or unauthenticated internal order/admin portal. **P1/High:** Email/phone verification bypass unlocking victim data, archived-price/seat tampering, or entitlement retention post-downgrade. **P2/Medium:** Spoofable rate-limit bypass enabling abuse/spam.
 
 **Secure-by-Default Remediation**
@@ -3170,7 +3172,9 @@ export async function verifyWebhook(rawBody: Buffer, sigHex: string, tsSec: numb
 *(For **outbound webhooks**, sign every payload with a per-endpoint rotating HMAC secret + timestamp header and route deliveries strictly through the socket-pinned SSRF egress layer in [§5.7](#57-safe-outbound-http--egress-architecture-ssrf-prevention).)*
 
 **Regression Lock-In**
-- Property-based/boundary unit tests asserting negative/zero/float quantities, currency swaps, inactive `price_id`s, unverified-session API calls, unsigned/replayed webhooks, and illegal FSM jumps all fail with `400`/`403`.
+- **Property checks** ([§2.8](#28-deterministic-invariant-property--model-based-regression-testing-seen-to-fail-evidence)): one input, no history. Negative, zero, and non-integer quantities, currency swaps, inactive `price_id`s, unverified-session calls, a replayed webhook `event_id`, and illegal FSM jumps all reject with `400`/`403`. Values stay in `0..10`.
+- **Sequence model** ([§2.8](#28-deterministic-invariant-property--model-based-regression-testing-seen-to-fail-evidence)): a seeded generator drives the real cart through checkout, capture, refund, and webhook retry (2–4 actions, ≤12 steps, ≤5 idempotency keys). Invariant `paid-conserved`: `paid_total == sum(captures) - sum(refunds)`. Invariant `idempotent-retry`: replaying one `event_id` does not change `paid_total`. Shrink a failure to the minimal sequence and replay that seed twice.
+- **Seen-to-fail:** plant one defect in a scratch copy (omit refunds from the conservation sum, or apply a retried event twice), confirm the named invariant fails, revert, and confirm it passes. Never commit the plant. `inconclusive` is never a pass.
 
 ---
 
@@ -3200,7 +3204,7 @@ Watch Rails ActiveRecord without `with_lock`/`lock!`, Django ORM without `select
 - [ ] Rate-limit & OTP-attempt counters increment atomically *before* verification (Redis Lua script or atomic SQL `UPDATE ... WHERE attempts < max RETURNING attempts`).
 
 **Verification Proof & Severity**
-- Reproduce deterministically across multiple parallel runs showing concrete excess state (`N >= 2` successful redemptions of a 1-use coupon or overdrawn balance). A single timing anomaly or DB unique-constraint error with no duplicate fulfillment is a non-finding.
+- Reproduce with a recorded seed and replay command ([§2.8](#28-deterministic-invariant-property--model-based-regression-testing-seen-to-fail-evidence)): shrink to a minimal interleaving and replay that seed twice, showing concrete excess state (one coupon or booking key applied twice, or a balance that does not match the ledger). A single timing blip, or a unique-constraint error with no second fulfillment, is a non-finding. `inconclusive` is never a pass.
 - **P0/Critical:** Double-spend on balances/transfers/gift cards, MFA/OTP rate-limit race bypass, or email-verification race leading to ATO. **P1/High:** Coupon/credit over-redemption or free-tier resource quota bypass. **P2/Medium:** Vote/reputation inflation.
 
 **Secure-by-Default Remediation**
@@ -3222,7 +3226,9 @@ if current > tonumber(ARGV[2]) then return 0 else return 1 end
 ```
 
 **Regression Lock-In**
-- Concurrency integration test launching 20 simultaneous `Promise.all`/`asyncio.gather` requests against `/redeem`, `/withdraw`, and `/verify-otp` with a fresh DB fixture, asserting `successCount === 1` and exact final balance/counter invariants.
+- **Primary** ([§2.8](#28-deterministic-invariant-property--model-based-regression-testing-seen-to-fail-evidence)): a seeded interleaving of the real redeem, withdraw, or book path. Generator: rounds of 2–3 concurrent claims, the racing action offered twice, amounts in `0..10`, ≤5 idempotency or booking keys. Invariants: `claimed-once` (one success per coupon or booking key) and `balance-exact` (closing balance equals applied credits minus applied debits). Shrink to a minimal repro and replay the seed twice.
+- **Seen-to-fail:** plant a defect that drops the row lock or the conditional `UPDATE ... WHERE` re-read, confirm the invariant fails on that seed, revert, and confirm it passes. Never commit the plant. `inconclusive` is never a pass.
+- **Secondary:** one simultaneous burst against `/redeem`, `/withdraw`, and `/verify-otp` on a fresh fixture, only after the seeded interleaving has been seen to fail and then pass. A burst that happens to pass is not evidence.
 
 ---
 
@@ -3251,7 +3257,7 @@ Inspect global error handlers, auth/middleware `try/catch` blocks, typed JSON AP
 - [ ] All untrusted-input regexes are linear-time (RE2/`re2js`/non-nested quantifiers) with explicit input-length caps; expirations use UTC epoch / monotonic clocks.
 
 **Verification Proof & Severity**
-- HTTP `500` alone is NOT a finding — capture concrete leaked internals (file path, ORM query, stack frame), confirmed fail-open access bypass, inconsistent persisted state, or measurable CPU/latency amplification (ReDoS timing delta vs baseline).
+- HTTP `500` alone is NOT a finding — capture concrete leaked internals (file path, ORM query, stack frame), confirmed fail-open access bypass, inconsistent persisted state, or measurable CPU/latency amplification (ReDoS timing delta vs baseline). Confirm `fail-closed` and `atomic` with the seeded boundary stand-in in Regression Lock-In ([§2.8](#28-deterministic-invariant-property--model-based-regression-testing-seen-to-fail-evidence)). A check never seen to fail is `inconclusive`, not a pass.
 - **P0/Critical:** Fail-open auth/RBAC bypass. **P1/High:** Partial rollback enabling financial/privilege corruption or reproducible unauthenticated ReDoS/OOM DoS. **P2/Medium:** Stack-trace/ORM/internal-path disclosure aiding downstream exploitation.
 
 **Secure-by-Default Remediation**
@@ -3275,7 +3281,9 @@ export function globalErrorHandler(err: Error, req: Request, res: Response, _nex
 ```
 
 **Regression Lock-In**
-- Negative fuzz test suite sending type-confused JSON (`{}`/`[]`/`null`), `NaN`/`1e309`, oversized/deeply nested JSON, and fault-injected auth-store failures asserting `400`/`503` with zero stack-trace substrings and zero fail-open access; ReDoS linter in CI.
+- **Property checks** ([§2.8](#28-deterministic-invariant-property--model-based-regression-testing-seen-to-fail-evidence)): one input. Type-confused JSON (`{}`, `[]`, `null`), non-finite amounts, and oversized or deeply nested JSON are rejected with `400` and a body that contains no stack trace. Keep a linear-time regex check in CI.
+- **Sequence model** ([§2.8](#28-deterministic-invariant-property--model-based-regression-testing-seen-to-fail-evidence)): a seeded generator runs login, credit, debit, and refund on the real handler (≤12 steps, amounts `0..10`). The only stand-in is the external IdP, database, or payment endpoint, and it returns an error, a timeout, or a cut stream mid-sequence. Invariants: `fail-closed` (an error grants no session and no role) and `atomic` (an error leaves no partial credit; the balance is unchanged or fully rolled back). Shrink to a minimal repro and replay the seed twice.
+- **Seen-to-fail:** plant a defect that catches the stand-in error and still grants the credit, confirm `fail-closed` or `atomic` fails, revert, and confirm it passes. Never commit the plant. `inconclusive` is never a pass.
 
 ---
 

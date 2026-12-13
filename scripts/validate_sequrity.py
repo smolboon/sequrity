@@ -16,7 +16,7 @@ Verifies:
 12. CLI 100% security + 36/36 GRC routing coverage & 0-finding repo self-scan dogfooding
 13. Reusable action.yml & .pre-commit-hooks.yaml YAML, bash syntax, executable check, and zero input shell-interpolation audit
 14. All 25 CLI static pre-scanner rules map to real sequrity.md modules and pass 20 KB ReDoS latency (<50ms)
-15. §2.8 exists, stays inside 6 KB / 1,500 tokens, and contains no Controls line
+15. §2.8 exists, stays inside 6 KB / 1,500 tokens, and contains no Controls line; §4.10 and §6.7–§6.9 reference §2.8
 """
 from __future__ import annotations
 
@@ -153,6 +153,23 @@ def section_28_errors(module_text: str | None) -> list[str]:
     if any(line.strip().startswith("rg ") for line in module_text.splitlines()):
         errors.append("§2.8 must not contain rg commands")
     return errors
+
+
+# Playbook-test lock-ins that must point at §2.8 instead of a hopeful burst.
+LOCKIN_SECTION_28_IDS = ("4.10", "6.7", "6.8", "6.9")
+
+
+def lockin_section_28_ref_errors(module_id: str, module_text: str | None) -> list[str]:
+    """§4.10 and §6.7–§6.9 must reference §2.8.
+
+    The check is only that the cross-reference is present. It does not score
+    whether an application's test would catch a defect.
+    """
+    if not module_text or not module_text.lstrip().startswith(f"### {module_id} "):
+        return [f"§{module_id} is missing (expected a '### {module_id} ' heading)"]
+    if "§2.8" not in module_text:
+        return [f"§{module_id} does not reference §2.8"]
+    return []
 
 
 def ripgrep_version() -> str:
@@ -577,6 +594,8 @@ def main() -> int:
     # 6. Exhaustive `sequrity_slice` verification across ALL Parts & ALL H3 modules
     parts, modules = cli.parse_playbook_sections(DOC)
     errors.extend(section_28_errors(modules.get("2.8")))
+    for module_id in LOCKIN_SECTION_28_IDS:
+        errors.extend(lockin_section_28_ref_errors(module_id, modules.get(module_id)))
     slice_defs = [l.strip() for l in lines if l.strip().startswith("sequrity_slice()")]
     slices_verified = 0
     if not slice_defs:
