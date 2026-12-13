@@ -559,7 +559,7 @@ def parse_playbook_sections(playbook_path: Path) -> tuple[dict[str, str], dict[s
 
 
 def extract_prompt(parts: dict[str, str], prompt_letter: str) -> str:
-    """Extract Prompt A-F from Part 0."""
+    """Extract Prompt A-G from Part 0."""
     p0 = parts.get("0", "")
     pat = re.compile(rf"(#### Prompt {re.escape(prompt_letter.upper())}\b.*?```.*?```)", re.S)
     m = pat.search(p0)
@@ -1567,7 +1567,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_bun.add_argument("--pass-mode", choices=["1", "all"], default="all", help="Include Pass-1 (<=8 modules) or all matched")
     sp_bun.add_argument("--lite", action="store_true", default=True, help="Use compact §2.1/2.3-2.5 Micro-Core (default)")
     sp_bun.add_argument("--full-core", dest="lite", action="store_false", help="Include full Parts 0 & 2 instead of Micro-Core")
-    sp_bun.add_argument("--prompt", choices=["A", "B", "C", "D", "E", "F"], default="A")
+    sp_bun.add_argument("--prompt", choices=["A", "B", "C", "D", "E", "F", "G"], default="A")
     sp_bun.add_argument("--include-scan", action="store_true", help="Embed redacted deterministic pre-scan leads in the bundle")
     sp_bun.add_argument("--out", "-o", help="Output file path (defaults to stdout)")
     _add_routing_flags(sp_bun)
