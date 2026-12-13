@@ -1,5 +1,5 @@
 name: "Sequrity — Repo-Adaptive Security & Compliance Gate"
-description: "Zero-dependency deterministic security pre-scanner (25 ReDoS-safe rules, redacted SARIF 2.1.0) and tailored LLM audit/PR bundle generator."
+description: "Zero-dependency deterministic security pre-scanner (36 ReDoS-safe rules, redacted SARIF 2.1.0) and tailored LLM audit/PR bundle generator."
 branding:
   icon: "shield"
   color: "green"

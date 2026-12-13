@@ -27,71 +27,72 @@
       "id": "ci_qa_gate",
       "type": "security",
       "label": "Self-Verification CI",
-      "sublabel": "14-check QA + 34 tests",
+      "sublabel": "21-check QA + 147 tests",
       "tag": "SHA-pinned CI",
       "pos": [360, 48],
       "size": [224, 72],
-      "explanation": "GitHub Actions workflow (permissions: {}, 40-char SHA checkout) validates 308 anchors, 429 §X.Y refs, 129/129 slices, 32+25 ReDoS-safe rules, action.yml & pre-commit hooks, 34 CLI tests, and live uses: ./ dogfooding.",
+      "explanation": "GitHub Actions workflow (permissions: {}, 40-char SHA checkout) validates 333 anchors, 538 §X.Y refs, 136/136 slices, 32+36 ReDoS-safe rules, 20 framework defaults, Part 9 freshness stamps, action.yml & pre-commit hooks, 147 stdlib tests, 48-case precision/recall benchmark, and live uses: ./ dogfooding.",
       "sources": [
-        { "path": "scripts/validate_sequrity.py", "line": 1, "end_line": 543, "label": "14-check validator" },
-        { "path": "tests/test_sequrity_cli.py", "line": 1, "end_line": 658, "label": "34 stdlib tests" },
-        { "path": ".github/workflows/validate-playbook.yml", "line": 1, "end_line": 38, "label": "CI workflow" }
+        { "path": "scripts/validate_sequrity.py", "line": 1, "end_line": 1318, "label": "21-check validator" },
+        { "path": "tests/test_sequrity_cli.py", "line": 1, "end_line": 1371, "label": "CLI & UX test suite" },
+        { "path": "bench/sequrity_bench.py", "line": 1, "end_line": 680, "label": "48-case precision benchmark" },
+        { "path": ".github/workflows/validate-playbook.yml", "line": 1, "end_line": 51, "label": "CI workflow" }
       ]
     },
     {
       "id": "playbook_kb",
       "type": "database",
       "label": "Master Playbook KB",
-      "sublabel": "sequrity.md · 116 modules",
-      "tag": "85+ sec · 36 GRC",
+      "sublabel": "sequrity.md · 123 modules",
+      "tag": "90+ sec · 36 GRC",
       "pos": [744, 48],
       "size": [210, 72],
-      "explanation": "Single-file LLM-agnostic handbook containing Parts 0-2 execution gates & STRIDE-Light, Parts 3-8 security modules, Parts 9A-9C 36 GRC frameworks, and Part 10 Fix-Once-Satisfy-Many cross-walk.",
+      "explanation": "Single-file LLM-agnostic handbook containing Parts 0-2 execution gates, STRIDE-Light & §2.9 multi-pass source auditing, Parts 3-8 security modules, Parts 9A-9C 36 GRC frameworks with freshness stamps, and Part 10 Fix-Once-Satisfy-Many cross-walk.",
       "sources": [
-        { "path": "sequrity.md", "line": 191, "end_line": 887, "label": "Parts 0-2 protocol" },
-        { "path": "sequrity.md", "line": 888, "end_line": 4878, "label": "Parts 3-8 security" },
-        { "path": "sequrity.md", "line": 4879, "end_line": 6092, "label": "Parts 9-10 GRC" }
+        { "path": "sequrity.md", "line": 196, "end_line": 1099, "label": "Parts 0-2 protocol" },
+        { "path": "sequrity.md", "line": 1100, "end_line": 5495, "label": "Parts 3-8 security" },
+        { "path": "sequrity.md", "line": 5496, "end_line": 6724, "label": "Parts 9-10 GRC" }
       ]
     },
     {
       "id": "lite_playbook",
       "type": "database",
       "label": "Quick-Audit Edition",
-      "sublabel": "sequrity-lite.md · ~5.2K tok",
+      "sublabel": "sequrity-lite.md · ~7.2K tok",
       "tag": "8K-64K LLMs",
       "pos": [1094, 48],
       "size": [216, 72],
-      "explanation": "Standalone compact edition condensing the 15 invariants, STRIDE-Light, 7-Question Gate, 11 FP traps, 85+ security modules, and 36 GRC frameworks for small/local LLMs and fast PR checks.",
+      "explanation": "Standalone compact edition condensing the 15 invariants, STRIDE-Light, 7-Question Gate, 11 FP traps, 90+ security modules, and 36 GRC frameworks for small/local LLMs and fast PR checks.",
       "sources": [
-        { "path": "sequrity-lite.md", "line": 1, "end_line": 134, "label": "sequrity-lite.md" }
+        { "path": "sequrity-lite.md", "line": 1, "end_line": 162, "label": "sequrity-lite.md" }
       ]
     },
     {
       "id": "cli_router",
       "type": "backend",
       "label": "Phase-0 Profiler & Router",
-      "sublabel": "profile / init / diff",
+      "sublabel": "profile / advise / doctor",
       "tag": "100% routing",
       "pos": [360, 240],
       "size": [224, 72],
-      "explanation": "Fingerprints manifests, workflows, code signals, and --jurisdictions flags to route 100% of security (§X.Y) and 36 GRC frameworks, scaffolds .sequrityignore/CI via init, and tracks .security-snapshots/manifest.json drift.",
+      "explanation": "Fingerprints manifests, lockfiles, workflows, code signals, framework defaults, and --jurisdictions flags to route 100% of security (§X.Y) and 36 GRC frameworks; includes advise, doctor, init --drop-in, and surface drift diff.",
       "sources": [
-        { "path": "scripts/sequrity_cli.py", "line": 110, "end_line": 162, "label": "Signal & geo maps" },
-        { "path": "scripts/sequrity_cli.py", "line": 705, "end_line": 792, "label": "scan_repo profiler" },
-        { "path": "scripts/sequrity_cli.py", "line": 1400, "end_line": 1460, "label": "init scaffolder" }
+        { "path": "scripts/sequrity_cli.py", "line": 190, "end_line": 270, "label": "Signal & geo maps" },
+        { "path": "scripts/sequrity_cli.py", "line": 1445, "end_line": 1565, "label": "scan_repo profiler" },
+        { "path": "scripts/sequrity_cli.py", "line": 4050, "end_line": 4450, "label": "init & doctor UX" }
       ]
     },
     {
       "id": "static_scanner",
       "type": "security",
       "label": "Static Pre-Scanner",
-      "sublabel": "25 rules · Action & hooks",
+      "sublabel": "36 rules · Action & hooks",
       "tag": "Redacted SARIF",
-      "explanation": "Runs 25 zero-dependency ReDoS-safe rules across secrets, CI workflows, AI/MCP, Web3, BaaS/Serverless, CORS, Docker, K8s, IaC, and sinks; packaged as action.yml and .pre-commit-hooks.yaml with redacted SARIF 2.1.0 & Markdown summaries.",
+      "explanation": "Runs 36 zero-dependency ReDoS-safe rules (with context-aware FP guards for Terraform, DOMPurify, and stateless Spring JWT) plus validate-findings mechanical verdict gating; packaged via pyproject.toml, action.yml, and .pre-commit-hooks.yaml.",
       "pos": [360, 410],
       "size": [224, 72],
       "sources": [
-        { "path": "scripts/sequrity_cli.py", "line": 180, "end_line": 491, "label": "25 static rules" },
+        { "path": "scripts/sequrity_cli.py", "line": 275, "end_line": 715, "label": "36 static rules" },
         { "path": "action.yml", "line": 1, "end_line": 215, "label": "Composite Action" },
         { "path": ".pre-commit-hooks.yaml", "line": 1, "end_line": 13, "label": "Pre-commit hooks" }
       ]
@@ -150,36 +151,36 @@
     { "id": "scanner-to-bundler", "from": "static_scanner", "to": "bundle_engine", "label": "redacted leads", "variant": "dashed" },
     { "id": "scanner-to-out", "from": "static_scanner", "to": "deliverables", "label": "SARIF 2.1.0 / gate", "variant": "security" },
     { "id": "bundler-to-llm", "from": "bundle_engine", "to": "llm_or_engineer", "label": "tailored bundle", "variant": "emphasis" },
-    { "id": "lite-to-llm", "from": "lite_playbook", "to": "llm_or_engineer", "label": "direct ~5.2K drop-in", "variant": "dashed" },
+    { "id": "lite-to-llm", "from": "lite_playbook", "to": "llm_or_engineer", "label": "direct ~7.2K drop-in", "variant": "dashed" },
     { "id": "llm-to-out", "from": "llm_or_engineer", "to": "deliverables", "label": "7Q-gated fixes + GRC", "variant": "emphasis" },
-    { "id": "ci-to-kb", "from": "ci_qa_gate", "to": "playbook_kb", "label": "14-check QA", "variant": "security" }
+    { "id": "ci-to-kb", "from": "ci_qa_gate", "to": "playbook_kb", "label": "21-check QA", "variant": "security" }
   ],
   "cards": [
     {
       "dot": "cyan",
       "title": "3-Tier Context Ladder",
       "items": [
-        "Tier 1: sequrity-lite.md (~5.2K tok) for 8K-64K LLMs",
-        "Tier 2: sequrity_cli.py bundle / pr-bundle (-60% to -97%)",
-        "Tier 3: sequrity.md full single-file reference (~159K tok)"
+        "Tier 1: sequrity-lite.md (~7.2K tok) for 8K-64K LLMs",
+        "Tier 2: sequrity bundle / pr-bundle (-60% to -97%)",
+        "Tier 3: sequrity.md full single-file reference (~186K tok)"
       ]
     },
     {
       "dot": "emerald",
       "title": "Adaptive Verification Loop",
       "items": [
-        "Phase-0 profiler routes 100% of security + 36 GRC modules",
-        "7-Question Gate + 11 FP traps eliminate speculative noise",
-        "5-Wave class-level fixes locked with regression tests"
+        "Phase-0 profiler + advise route 100% of security + 36 GRC modules",
+        "7-Question Gate, 11 FP traps & validate-findings kill noise",
+        "5-Wave class-level fixes locked with §2.8 regression tests"
       ]
     },
     {
       "dot": "rose",
       "title": "Zero-Dependency Guardrails",
       "items": [
-        "25 ReDoS-safe scan rules with redacted SARIF 2.1.0 output",
-        "Drop-in action.yml & .pre-commit-hooks.yaml with zero deps",
-        "14-check CI validates 129/129 slices, 429 §refs & 34 tests"
+        "36 ReDoS-safe scan rules (100% precision/recall on 48-case bench)",
+        "Drop-in sequrity CLI (uvx/pipx), action.yml & pre-commit hooks",
+        "21-check CI validates 136/136 slices, 538 §refs & 147 tests"
       ]
     }
   ]

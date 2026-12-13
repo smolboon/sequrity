@@ -253,6 +253,39 @@ class TestValidatorPlantedDefects(unittest.TestCase):
 
         self._expect(mutate, "unsafe ${{ }} interpolation inside run: block")
 
+    def test_planted_check_20_defects_are_caught(self) -> None:
+        _, modules = cli.parse_playbook_sections(ROOT / "sequrity.md")
+        clean_errs: list[str] = []
+        count = validate_sequrity.verify_framework_defaults_and_findings_validator(modules, clean_errs)
+        self.assertEqual(clean_errs, [])
+        self.assertGreaterEqual(count, 20)
+
+        bad_mod_errs: list[str] = []
+        validate_sequrity.verify_framework_defaults_and_findings_validator(
+            modules,
+            bad_mod_errs,
+            framework_defaults=[{"name": "Planted", "module": "99.99", "files": ["a.conf"], "defaults": ["d"]}],
+        )
+        self.assertTrue(any("unknown sequrity.md module §99.99" in e for e in bad_mod_errs), bad_mod_errs)
+
+        bad_val_errs: list[str] = []
+        validate_sequrity.verify_framework_defaults_and_findings_validator(
+            modules,
+            bad_val_errs,
+            findings_validator=lambda _data: [],
+        )
+        self.assertTrue(any("failed to reject" in e for e in bad_val_errs), bad_val_errs)
+
+    def test_planted_missing_freshness_stamp_is_caught(self) -> None:
+        def mutate(root: Path) -> None:
+            _replace_once(
+                root / "sequrity.md",
+                "> **Verified As Of:** `2026-11` — statutory deadlines",
+                "> Statutory deadlines",
+            )
+
+        self._expect(mutate, "Check 21: §9A.0 missing explicit")
+
 
 def _aws_sample() -> str:
     return "AKIA" + "0123456789ABCDEF"
@@ -432,6 +465,90 @@ _RULE_FIXTURES: dict[str, tuple[str, str, str, str]] = {
         ".github/workflows/ok.yml",
         "name: clean\non: push\npermissions: {}\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
     ),
+    "SEQ-CI-005": (
+        ".github/workflows/bad.yml",
+        "name: planted\n"
+        "on: pull_request\n"
+        "permissions: {}\n"
+        "jobs:\n"
+        "  t:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - name: write env\n"
+        "        env:\n"
+        "          TITLE: ${{ github.event.pull_request.title }}\n"
+        "        run: echo \"TITLE=$TITLE\" >> \"$GITHUB_ENV\"\n",
+        ".github/workflows/ok.yml",
+        "name: clean\n"
+        "on: pull_request\n"
+        "permissions: {}\n"
+        "jobs:\n"
+        "  t:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - name: write safe\n"
+        "        run: echo \"ok=true\" >> \"$GITHUB_OUTPUT\"\n",
+    ),
+    "SEQ-PROXY-001": (
+        "envoy.yaml",
+        "failure_mode_allow: true\n",
+        "envoy.yaml",
+        "failure_mode_allow: false\n",
+    ),
+    "SEQ-PROXY-002": (
+        "Caddyfile",
+        "{\n  auto_https off\n}\n",
+        "Caddyfile",
+        "{\n  admin localhost:2019\n}\n",
+    ),
+    "SEQ-CF-001": (
+        "worker.ts",
+        "event.passThroughOnException();\n",
+        "worker.ts",
+        "return new Response('ok');\n",
+    ),
+    "SEQ-CF-002": (
+        "_redirects",
+        "/go/* :splat 302\n",
+        "_redirects",
+        "/old https://example.com/new 301\n",
+    ),
+    "SEQ-EXP-001": (
+        "server.js",
+        "app.set('trust proxy', true);\n",
+        "server.js",
+        "app.set('trust proxy', 1);\n",
+    ),
+    "SEQ-PY-004": (
+        "settings.py",
+        "SESSION_SERIALIZER = 'django.contrib.sessions.serializers.PickleSerializer'\n",
+        "settings.py",
+        "SESSION_SERIALIZER = 'django.contrib.sessions.serializers.JSONSerializer'\n",
+    ),
+    "SEQ-MEM-001": (
+        "parser.c",
+        "strcpy(dst, src);\n",
+        "parser.c",
+        'snprintf(dst, sizeof(dst), "%s", src);\n',
+    ),
+    "SEQ-MOB-001": (
+        "AndroidManifest.xml",
+        '<application android:allowBackup="true" />\n',
+        "AndroidManifest.xml",
+        '<application android:allowBackup="false" />\n',
+    ),
+    "SEQ-FRAME-001": (
+        "superset_config.py",
+        'GUEST_TOKEN_JWT_SECRET = "test-guest-secret-change-me"\n',
+        "superset_config.py",
+        'GUEST_TOKEN_JWT_SECRET = os.environ["GUEST_SECRET"]\n',
+    ),
+    "SEQ-AUTH-001": (
+        "SecurityConfig.java",
+        "http.csrf(c -> c.disable());\n",
+        "SecurityConfig.java",
+        "http.csrf(Customizer.withDefaults());\n",
+    ),
     "SEQ-CORS-001": (
         "api.py",
         "allow_origins=['*']\nallow_credentials=True\n",
@@ -451,7 +568,7 @@ class TestScanRuleFixtures(unittest.TestCase):
     def test_every_catalog_rule_has_a_matching_and_nonmatching_fixture(self) -> None:
         catalog = cli.get_all_rule_catalog()
         self.assertEqual(set(_RULE_FIXTURES), set(catalog))
-        self.assertEqual(len(catalog), 25)
+        self.assertEqual(len(catalog), 36)
 
     def test_matching_fixture_hits_and_nonmatching_fixture_does_not(self) -> None:
         for rule_id, (match_path, match, safe_path, safe) in _RULE_FIXTURES.items():

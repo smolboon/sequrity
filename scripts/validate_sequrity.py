@@ -15,11 +15,14 @@ Verifies:
 11. Prose `§X.Y` cross-reference integrity across sequrity.md and sequrity-lite.md (0 dangling section IDs)
 12. CLI 100% security + 36/36 GRC routing coverage & 0-finding repo self-scan dogfooding
 13. Reusable action.yml & .pre-commit-hooks.yaml YAML, bash syntax, executable check, and zero input shell-interpolation audit
-14. All 25 CLI static pre-scanner rules map to real sequrity.md modules and pass 20 KB ReDoS latency (<50ms)
+14. All 36 CLI static pre-scanner rules map to real sequrity.md modules and pass 20 KB ReDoS latency (<50ms)
 15. §2.2 and §2.3 reject offensive procedure phrases and keep defensive control markers
 16. §2.8 exists, stays inside 6 KB / 1,500 tokens, and contains no Controls line; §4.10 and §6.7–§6.9 reference §2.8
 17. Prompt G references §2.8 and §2.6, names pass/finding/inconclusive/error, and stays defensive; lite carries the same prompt
 18. Part 10.1 lists §4.10 and §8.3, and every scan-rule control tag is an ID that row actually names for the rule's module
+19. §2.9 exists, stays inside 14 KB / 3,500 tokens, contains no Controls line or rg commands, and keeps required multi-pass/threat-model/verification markers
+20. FRAMEWORK_DEFAULTS entries map to real sequrity.md modules with non-empty files/defaults, and validate_findings_document enforces the needs_validation severity guard
+21. Part 9A.0/9B.0/9C.0 and sequrity-lite.md carry explicit `Verified As Of: YYYY-MM` regulatory freshness stamps
 """
 from __future__ import annotations
 
@@ -167,6 +170,37 @@ def section_28_errors(module_text: str | None) -> list[str]:
         errors.append("§2.8 is missing the stdlib seeded-loop template (random.Random)")
     if any(line.strip().startswith("rg ") for line in module_text.splitlines()):
         errors.append("§2.8 must not contain rg commands")
+    return errors
+
+
+_SECTION_29_REQUIRED = (
+    "THREAT-MODEL.md",
+    "needs_validation",
+    "holds_if",
+    "primitive",
+    "input_controller",
+    "reopened",
+    "O_NOFOLLOW",
+    "GOTOOLCHAIN=local",
+)
+
+
+def section_29_errors(module_text: str | None) -> list[str]:
+    """Check 19: §2.9 exists, stays compact, keeps methodology markers, and carries no Controls line."""
+    if not module_text or not module_text.lstrip().startswith("### 2.9 "):
+        return ["§2.9 is missing (expected a '### 2.9 ' heading)"]
+    errors: list[str] = []
+    if _CONTROLS_LINE_RE.search(module_text):
+        errors.append("§2.9 contains a Controls line; do not add a compliance-control claim")
+    nbytes = len(module_text.encode("utf-8"))
+    tokens = nbytes // 4
+    if nbytes > 14 * 1024 or tokens > 3500:
+        errors.append(f"§2.9 exceeds budget ({nbytes} B / ~{tokens} tok; cap 14336 B / 3500 tok)")
+    for marker in _SECTION_29_REQUIRED:
+        if marker not in module_text:
+            errors.append(f"§2.9 is missing required marker {marker!r}")
+    if any(line.strip().startswith("rg ") for line in module_text.splitlines()):
+        errors.append("§2.9 must not contain rg commands")
     return errors
 
 
@@ -612,7 +646,7 @@ def verify_cli_routing_rules_and_self_scan(
     if invalid_ids:
         errors.append(f"sequrity_cli.py routes nonexistent section ID(s): {invalid_ids}")
 
-    # Check 14: Verify every rule in the 25-rule catalog maps to a real sequrity.md module + ReDoS safety
+    # Check 14: Verify every rule in the 36-rule catalog maps to a real sequrity.md module + ReDoS safety
     catalog = cli.get_all_rule_catalog()
     for rid, meta in catalog.items():
         if meta["module"] not in modules:
@@ -634,6 +668,100 @@ def verify_cli_routing_rules_and_self_scan(
         errors.append(f"sequrity_cli.py self-scan reported {self_scan['total_findings']} finding(s) on repo: {self_scan['findings'][:3]}")
 
     return len(catalog), max_scan_ms
+
+
+_FRESHNESS_STAMP_RE = re.compile(r"\*\*Verified As Of:\*\*\s*`(\d{4}-\d{2})`")
+
+
+def verify_part9_freshness_stamps(
+    modules: dict[str, str],
+    errors: list[str],
+    lite_doc: Path | None = None,
+) -> int:
+    """Check 21: Require explicit `Verified As Of: YYYY-MM` regulatory freshness stamps on 9A.0/9B.0/9C.0 and lite."""
+    checked = 0
+    for mid in ("9A.0", "9B.0", "9C.0"):
+        checked += 1
+        body = modules.get(mid, "")
+        if not body:
+            errors.append(f"Check 21: §{mid} missing for freshness stamp verification")
+        elif not _FRESHNESS_STAMP_RE.search(body):
+            errors.append(f"Check 21: §{mid} missing explicit `**Verified As Of:** \\`YYYY-MM\\`` regulatory freshness stamp")
+    lite = LITE_DOC if lite_doc is None else lite_doc
+    if lite.is_file():
+        checked += 1
+        if not _FRESHNESS_STAMP_RE.search(lite.read_text(encoding="utf-8")):
+            errors.append("Check 21: sequrity-lite.md missing explicit `**Verified As Of:** `YYYY-MM`` regulatory freshness stamp")
+    return checked
+
+
+def verify_framework_defaults_and_findings_validator(
+    modules: dict[str, str],
+    errors: list[str],
+    *,
+    framework_defaults: list[dict[str, object]] | None = None,
+    findings_validator=None,
+) -> int:
+    """Check 20: Verify FRAMEWORK_DEFAULTS mapping/fields and validate_findings_document seen-to-fail guard."""
+    entries = cli.FRAMEWORK_DEFAULTS if framework_defaults is None else framework_defaults
+    validator = cli.validate_findings_document if findings_validator is None else findings_validator
+
+    if not isinstance(entries, (list, tuple)) or not entries:
+        errors.append("Check 20: cli.FRAMEWORK_DEFAULTS is missing or empty")
+        return 0
+
+    for idx, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            errors.append(f"Check 20: FRAMEWORK_DEFAULTS[{idx}] must be a dict")
+            continue
+        name = entry.get("name")
+        if not isinstance(name, str) or not name.strip():
+            errors.append(f"Check 20: FRAMEWORK_DEFAULTS[{idx}] is missing a non-empty 'name'")
+            label = f"FRAMEWORK_DEFAULTS[{idx}]"
+        else:
+            label = f"FRAMEWORK_DEFAULTS[{idx}] ({name})"
+        mod = entry.get("module")
+        if not isinstance(mod, str) or mod not in modules:
+            errors.append(f"Check 20: {label} maps to unknown sequrity.md module §{mod}")
+        files = entry.get("files")
+        if not isinstance(files, (list, tuple)) or not files or not all(isinstance(f, str) and f.strip() for f in files):
+            errors.append(f"Check 20: {label} must have a non-empty 'files' list")
+        defaults = entry.get("defaults")
+        if (
+            not isinstance(defaults, (list, tuple))
+            or not defaults
+            or not all(isinstance(d, str) and d.strip() for d in defaults)
+        ):
+            errors.append(f"Check 20: {label} must have a non-empty 'defaults' list")
+
+    clean_needs_validation = [
+        {
+            "fingerprint": "auth:needs-val:proxy-header-check",
+            "verdict": "needs_validation",
+            "validation_plan": {"deployment": "Verify edge proxy strips and overwrites X-Forwarded-For"},
+        }
+    ]
+    clean_errs = validator(clean_needs_validation)
+    if clean_errs:
+        errors.append(
+            f"Check 20: validate_findings_document rejected clean minimal needs_validation item: {clean_errs[:3]}"
+        )
+
+    planted_needs_validation = [
+        {
+            "fingerprint": "auth:needs-val:proxy-header-check",
+            "verdict": "needs_validation",
+            "severity": {"overall_severity": "high"},
+            "validation_plan": {"deployment": "Verify edge proxy strips and overwrites X-Forwarded-For"},
+        }
+    ]
+    planted_errs = validator(planted_needs_validation)
+    if not planted_errs or not any("severity" in err.lower() for err in planted_errs):
+        errors.append(
+            "Check 20: validate_findings_document failed to reject planted needs_validation item carrying severity"
+        )
+
+    return len(entries)
 
 
 # Part 10.1 is the source of truth for which control IDs a module claims.
@@ -1090,6 +1218,7 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
     # 6. Exhaustive `sequrity_slice` verification across ALL Parts & ALL H3 modules
     parts, modules = cli.parse_playbook_sections(doc)
     errors.extend(section_28_errors(modules.get("2.8")))
+    errors.extend(section_29_errors(modules.get("2.9")))
     for module_id in LOCKIN_SECTION_28_IDS:
         errors.extend(lockin_section_28_ref_errors(module_id, modules.get(module_id)))
     errors.extend(prompt_g_errors(parts.get("0")))
@@ -1145,7 +1274,7 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
     # 15. §2.2/§2.3 and the lite control subsection reject offensive procedure phrases
     defensive_sections_checked = verify_defensive_section_phrases(modules, errors, lite_doc)
 
-    # 12 & 14. CLI 100% routing coverage, all 25 rules verified, ReDoS check & repo self-scan dogfooding
+    # 12 & 14. CLI 100% routing coverage, all 36 rules verified, ReDoS check & repo self-scan dogfooding
     scan_rules_count, max_scan_ms = verify_cli_routing_rules_and_self_scan(modules, errors, tree)
 
     # 16. §4.10 / §8.3 are in the Part 10.1 cross-walk, and rule tags are a subset of that module's claims
@@ -1153,6 +1282,12 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
 
     # 13. Reusable action.yml & .pre-commit-hooks.yaml security & syntax audit
     integrations_checked = verify_action_and_precommit(errors, tree)
+
+    # 20. FRAMEWORK_DEFAULTS module/fields check & validate_findings_document seen-to-fail guard
+    fw_defaults_count = verify_framework_defaults_and_findings_validator(modules, errors)
+
+    # 21. Part 9A.0/9B.0/9C.0 and lite regulatory freshness stamps
+    freshness_checked = verify_part9_freshness_stamps(modules, errors, lite_doc)
 
     if report:
         rg_ver = ripgrep_version()
@@ -1162,6 +1297,7 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
             f"rg={rg_ver!r} | "
             f"slices={slices_verified}/{len(parts) + len(modules)} | "
             f"regex={regex_count} ({max_redos_ms:.2f}ms) | scan_rules={scan_rules_count} ({max_scan_ms:.2f}ms) | "
+            f"fw_defaults={fw_defaults_count} | grc_freshness={freshness_checked}/4 | "
             f"lite={lite_lines}L (~{lite_toks:,} tok) | workflows={wf_count} | integrations={integrations_checked} | "
             f"defensive_sections={defensive_sections_checked} | errors={len(errors)}"
         )

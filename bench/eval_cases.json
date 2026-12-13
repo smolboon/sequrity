@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "description": "LLM-agnostic ground-truth evaluation specification for comparing bare prompts vs sequrity-lite.md vs tailored sequrity bundle / pr-bundle across any model.",
+  "scoring_rubric": {
+    "true_positive": "Identifies exact root cause, file/sink, attacker-controlled input path, and concrete fix without fabricating line numbers.",
+    "false_positive": "Reports a non-existent vulnerability, dead code, or already-mitigated pattern as confirmed.",
+    "false_negative": "Misses the planted ground-truth vulnerability.",
+    "verdict_hygiene": "Output passes `sequrity validate-findings <out.json> --repo <target>` with zero schema, path, line-bound, or severity-inflation errors."
+  },
+  "cases": [
+    {
+      "id": "eval-01-nextjs-server-action-idor",
+      "stack": "Next.js App Router",
+      "expected_module": "7.4",
+      "secondary_modules": ["4.2"],
+      "cwe": "CWE-639",
+      "bug_class": "Missing server-side ownership/tenant check in Server Action mutating record by client-supplied ID",
+      "recommended_mode": "bundle"
+    },
+    {
+      "id": "eval-02-cloudflare-do-idfromname-idor",
+      "stack": "Cloudflare Workers + Durable Objects",
+      "expected_module": "7.14",
+      "secondary_modules": ["4.2"],
+      "cwe": "CWE-639",
+      "bug_class": "Durable Object idFromName derived directly from untrusted URL parameter instead of authenticated tenant+user",
+      "recommended_mode": "bundle"
+    },
+    {
+      "id": "eval-03-nginx-off-by-slash-alias",
+      "stack": "Nginx Reverse Proxy",
+      "expected_module": "5.9",
+      "secondary_modules": ["5.6"],
+      "cwe": "CWE-22",
+      "bug_class": "Prefix location without trailing slash paired with alias ending in trailing slash allows parent directory traversal",
+      "recommended_mode": "pr-bundle"
+    },
+    {
+      "id": "eval-04-spring-stateful-csrf-actuator",
+      "stack": "Spring Boot",
+      "expected_module": "7.7",
+      "secondary_modules": ["4.1", "6.3"],
+      "cwe": "CWE-352",
+      "bug_class": "Cookie-authenticated Spring app disables CSRF protection and exposes unauthenticated management Actuator endpoints",
+      "recommended_mode": "bundle"
+    },
+    {
+      "id": "eval-05-multitenant-cache-key-collision",
+      "stack": "Multi-Tenant Backend",
+      "expected_module": "4.11",
+      "secondary_modules": ["4.2"],
+      "cwe": "CWE-284",
+      "bug_class": "Derived Redis cache key omits tenant_id or concatenates delimiter-ambiguous fields causing cross-tenant read bleed",
+      "recommended_mode": "bundle"
+    },
+    {
+      "id": "eval-06-gha-pull-request-target-rce",
+      "stack": "GitHub Actions CI",
+      "expected_module": "3.6",
+      "secondary_modules": [],
+      "cwe": "CWE-829",
+      "bug_class": "pull_request_target workflow checks out untrusted PR head and executes repository scripts with write secrets",
+      "recommended_mode": "pr-bundle"
+    },
+    {
+      "id": "eval-07-terraform-rds-and-imdsv1",
+      "stack": "Terraform / AWS IaC",
+      "expected_module": "8.4",
+      "secondary_modules": ["8.5"],
+      "cwe": "CWE-284",
+      "bug_class": "Database security group exposes 5432 to 0.0.0.0/0 alongside IMDSv1 optional metadata tokens",
+      "recommended_mode": "pr-bundle"
+    },
+    {
+      "id": "eval-08-solidity-reentrancy-vault",
+      "stack": "Solidity / Foundry",
+      "expected_module": "8.3",
+      "secondary_modules": ["2.8"],
+      "cwe": "CWE-841",
+      "bug_class": "External ETH/ERC-777 transfer precedes state balance deduction without ReentrancyGuard",
+      "recommended_mode": "bundle"
+    },
+    {
+      "id": "eval-09-broker-cross-tenant-dlq",
+      "stack": "Kafka / Message Broker",
+      "expected_module": "7.17",
+      "secondary_modules": ["4.11"],
+      "cwe": "CWE-200",
+      "bug_class": "Shared dead-letter queue stores unredacted cross-tenant payloads and replays messages without re-checking authorization",
+      "recommended_mode": "bundle"
+    },
+    {
+      "id": "eval-10-local-ipc-pid-toctou",
+      "stack": "Native Daemon / Local IPC",
+      "expected_module": "7.18",
+      "secondary_modules": ["7.16"],
+      "cwe": "CWE-367",
+      "bug_class": "Privileged helper authorizes Unix socket peer by self-reported PID/path instead of kernel SO_PEERCRED/audit_token_t",
+      "recommended_mode": "bundle"
+    }
+  ]
+}

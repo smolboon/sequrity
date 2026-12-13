@@ -1,0 +1,34 @@
+[build-system]
+requires = []
+build-backend = "_build_backend"
+backend-path = ["."]
+
+[project]
+name = "sequrity"
+version = "1.4.0"
+description = "Drop-in, 100% LLM-agnostic repository security auditing and compliance playbook with a zero-dependency CLI"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [{ name = "smolboon" }]
+keywords = ["security", "appsec", "audit", "sarif", "compliance", "grc", "devsecops"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/smolboon/sequrity"
+Repository = "https://github.com/smolboon/sequrity"
+
+[project.scripts]
+sequrity = "sequrity.__main__:main"
