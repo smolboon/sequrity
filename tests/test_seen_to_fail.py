@@ -11,6 +11,7 @@ hook test does not exercise those two.
 """
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -136,7 +137,16 @@ class TestValidatorPlantedDefects(unittest.TestCase):
 
     def test_planted_stale_coordinate_is_caught(self) -> None:
         def mutate(root: Path) -> None:
-            _replace_once(root / "sequrity.md", "`L191–L372`", "`L99999–L99999`")
+            text = (root / "sequrity.md").read_text(encoding="utf-8")
+            token = None
+            for line in text.splitlines():
+                if "(#part-0-" in line and " KB" in line:
+                    match = re.search(r"`L\d+\u2013L\d+`", line)
+                    token = match.group(0) if match else None
+                    break
+            if token is None:
+                raise AssertionError("Part 0 slicing range not found")
+            _replace_once(root / "sequrity.md", token, "`L99999\u2013L99999`")
 
         self._expect(mutate, "stale line coordinate")
 

@@ -16,7 +16,8 @@ Verifies:
 12. CLI 100% security + 36/36 GRC routing coverage & 0-finding repo self-scan dogfooding
 13. Reusable action.yml & .pre-commit-hooks.yaml YAML, bash syntax, executable check, and zero input shell-interpolation audit
 14. All 25 CLI static pre-scanner rules map to real sequrity.md modules and pass 20 KB ReDoS latency (<50ms)
-15. Part 10.1 lists §4.10 and §8.3, and every scan-rule control tag is an ID that row actually names for the rule's module
+15. §2.2 and §2.3 reject offensive procedure phrases and keep defensive control markers
+16. Part 10.1 lists §4.10 and §8.3, and every scan-rule control tag is an ID that row actually names for the rule's module
 """
 from __future__ import annotations
 
@@ -45,6 +46,18 @@ VENDOR_PAT = re.compile(
     r"\b(claude|antigravity|codex|opencode|hermes|copilot|opus|sonnet|gemini|chatgpt)\b|CLAUDE\.md",
     re.IGNORECASE,
 )
+
+# Case-insensitive substrings. §2.2 and §2.3 must not teach these.
+# "evade" also matches "evasion".
+OFFENSIVE_PHRASE_RES: tuple[re.Pattern[str], ...] = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (r"bypass", r"evasion", r"evade", r"payload", r"obfuscat", r"ladder")
+)
+DEFENSIVE_SECTION_MARKERS: dict[str, tuple[str, ...]] = {
+    "2.2": ("429", "block mode", "two independent techniques", "**Pass:**", "**Fail:**"),
+    "2.3": ("≥2 independent",),
+}
+LITE_CONTROL_HEADING = "### Edge, Request-Rate & Canonicalization Controls"
 
 
 def github_slug(heading_text: str) -> str:
@@ -366,6 +379,63 @@ def verify_action_and_precommit(errors: list[str], root: Path | None = None) -> 
                 target = base / entry_bin
                 if not target.is_file() or not os.access(target, os.X_OK):
                     errors.append(f".pre-commit-hooks.yaml entry '{entry_bin}' is missing or not executable")
+    return checked
+
+
+def offensive_phrase_hits(text: str) -> list[str]:
+    """Line hits for offensive procedure phrases. The message names the phrase, not the line."""
+    hits: list[str] = []
+    for i, line in enumerate(text.splitlines(), 1):
+        for pattern in OFFENSIVE_PHRASE_RES:
+            if pattern.search(line):
+                hits.append(f"L{i}: banned offensive phrase {pattern.pattern!r}")
+    return hits
+
+
+def lite_control_section(text: str) -> str | None:
+    """Body of the lite control-verification subsection, or None when the heading is absent."""
+    start = text.find(LITE_CONTROL_HEADING)
+    if start < 0:
+        return None
+    rest = text[start + len(LITE_CONTROL_HEADING) :]
+    nxt = len(rest)
+    for marker in ("\n### ", "\n## "):
+        at = rest.find(marker)
+        if at != -1:
+            nxt = min(nxt, at)
+    return text[start : start + len(LITE_CONTROL_HEADING) + nxt]
+
+
+def verify_defensive_section_phrases(
+    modules: dict[str, str],
+    errors: list[str],
+    lite_doc: Path | None = None,
+) -> int:
+    """Check 15: §2.2/§2.3 and the matching lite subsection stay defensive."""
+    checked = 0
+    for sid, markers in DEFENSIVE_SECTION_MARKERS.items():
+        body = modules.get(sid, "")
+        checked += 1
+        if not body:
+            errors.append(f"§{sid}: section missing for defensive-phrase check")
+            continue
+        for hit in offensive_phrase_hits(body):
+            errors.append(f"§{sid} {hit}")
+        for marker in markers:
+            if marker not in body:
+                errors.append(f"§{sid}: missing defensive marker {marker!r}")
+    lite = LITE_DOC if lite_doc is None else lite_doc
+    if lite.is_file():
+        checked += 1
+        section = lite_control_section(lite.read_text(encoding="utf-8"))
+        if section is None:
+            errors.append("sequrity-lite.md: missing edge/request-rate control subsection")
+        else:
+            for hit in offensive_phrase_hits(section):
+                errors.append(f"sequrity-lite.md control subsection {hit}")
+            for marker in ("429", "block", "**Pass:**", "**Fail:**"):
+                if marker not in section:
+                    errors.append(f"sequrity-lite.md control subsection: missing defensive marker {marker!r}")
     return checked
 
 
@@ -947,10 +1017,13 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
     # 11. Prose §X.Y cross-reference integrity
     sec_refs_checked = verify_prose_section_refs(set(modules.keys()), errors, (doc, lite_doc))
 
+    # 15. §2.2/§2.3 and the lite control subsection reject offensive procedure phrases
+    defensive_sections_checked = verify_defensive_section_phrases(modules, errors, lite_doc)
+
     # 12 & 14. CLI 100% routing coverage, all 25 rules verified, ReDoS check & repo self-scan dogfooding
     scan_rules_count, max_scan_ms = verify_cli_routing_rules_and_self_scan(modules, errors, tree)
 
-    # 15. §4.10 / §8.3 are in the Part 10.1 cross-walk, and rule tags are a subset of that module's claims
+    # 16. §4.10 / §8.3 are in the Part 10.1 cross-walk, and rule tags are a subset of that module's claims
     errors.extend(control_tag_mismatches(txt, cli.get_all_rule_catalog()))
 
     # 13. Reusable action.yml & .pre-commit-hooks.yaml security & syntax audit
@@ -964,7 +1037,8 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
             f"rg={rg_ver!r} | "
             f"slices={slices_verified}/{len(parts) + len(modules)} | "
             f"regex={regex_count} ({max_redos_ms:.2f}ms) | scan_rules={scan_rules_count} ({max_scan_ms:.2f}ms) | "
-            f"lite={lite_lines}L (~{lite_toks:,} tok) | workflows={wf_count} | integrations={integrations_checked} | errors={len(errors)}"
+            f"lite={lite_lines}L (~{lite_toks:,} tok) | workflows={wf_count} | integrations={integrations_checked} | "
+            f"defensive_sections={defensive_sections_checked} | errors={len(errors)}"
         )
         if errors:
             for e in errors:
@@ -977,8 +1051,6 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
 def main() -> int:
     errors = run_checks(report=True)
     return 1 if errors else 0
-
-
 
 
 if __name__ == "__main__":
