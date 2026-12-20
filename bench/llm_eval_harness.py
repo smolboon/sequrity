@@ -46,6 +46,13 @@ import sequrity_cli as cli  # noqa: E402
 
 _SHELL_META_RE = re.compile(r"[|&;<>()$`\\\n]")
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*\n(.*?)```", re.S | re.I)
+_SAFE_CASE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _validate_case_id(cid: Any) -> str:
+    if not isinstance(cid, str) or not _SAFE_CASE_ID_RE.fullmatch(cid) or ".." in cid:
+        raise ValueError(f"unsafe or invalid eval case id: {cid!r}")
+    return cid
 
 _BARE_GUIDANCE = (
     "You are performing a focused security code review of the repository below.\n"
@@ -100,13 +107,39 @@ def load_eval_cases(cases_path: Path = DEFAULT_CASES_PATH) -> dict[str, Any]:
     data = json.loads(cases_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict) or not isinstance(data.get("cases"), list):
         raise ValueError(f"{cases_path}: expected object with 'cases' list")
+    for idx, case in enumerate(data["cases"]):
+        if not isinstance(case, dict):
+            raise ValueError(f"{cases_path}: cases[{idx}] must be an object")
+        _validate_case_id(case.get("id"))
     return data
 
 
-def materialize_case_repo(case: dict[str, Any], target_dir: Path) -> Path:
+def materialize_case_repo(
+    case: dict[str, Any],
+    target_dir: Path,
+    *,
+    allowed_root: Path | None = None,
+) -> Path:
     """Write all files in ``case['files']`` safely inside ``target_dir``."""
+    _validate_case_id(case.get("id"))
+    if target_dir.is_symlink():
+        raise ValueError(f"refusing to materialize repo into symlink: {target_dir}")
+    if allowed_root is not None:
+        allowed_real = allowed_root.resolve()
+        # Reject any existing symlink segments between allowed_root and target_dir
+        try:
+            rel_parts = target_dir.relative_to(allowed_real).parts
+        except ValueError as exc:
+            raise ValueError(f"target repo dir {target_dir} escapes {allowed_real}") from exc
+        cur = allowed_real
+        for part in rel_parts:
+            cur = cur / part
+            if cur.is_symlink():
+                raise ValueError(f"refusing to traverse symlink directory: {cur}")
     target_dir.mkdir(parents=True, exist_ok=True)
     root_real = target_dir.resolve()
+    if allowed_root is not None and not root_real.is_relative_to(allowed_root.resolve()):
+        raise ValueError(f"target repo dir {target_dir} escapes {allowed_root}")
     files = case.get("files") or {}
     if not isinstance(files, dict) or not files:
         raise ValueError(f"case {case.get('id')!r} has empty or invalid 'files' map")
@@ -685,29 +718,46 @@ def run_evaluation(
     lite_text = LITE_DOC.read_text(encoding="utf-8")
 
     export_root: Path | None = None
+    repos_root: Path | None = None
     jsonl_records: list[dict[str, Any]] = []
     if out_dir is not None:
+        if out_dir.is_symlink():
+            raise ValueError(f"refusing to export into symlink --out-dir: {out_dir}")
+        out_dir.mkdir(parents=True, exist_ok=True)
         export_root = out_dir.resolve()
-        export_root.mkdir(parents=True, exist_ok=True)
-        (export_root / "prompts").mkdir(parents=True, exist_ok=True)
+        prompts_root = export_root / "prompts"
+        if prompts_root.is_symlink():
+            raise ValueError(f"refusing to write through symlink directory: {prompts_root}")
+        prompts_root.mkdir(parents=True, exist_ok=True)
+        if not prompts_root.resolve().is_relative_to(export_root):
+            raise ValueError(f"prompts directory escapes --out-dir: {prompts_root}")
         if mode == "export":
-            (export_root / "repos").mkdir(parents=True, exist_ok=True)
+            repos_root = export_root / "repos"
+            if repos_root.is_symlink():
+                raise ValueError(f"refusing to write through symlink directory: {repos_root}")
+            repos_root.mkdir(parents=True, exist_ok=True)
+            if not repos_root.resolve().is_relative_to(export_root):
+                raise ValueError(f"repos directory escapes --out-dir: {repos_root}")
 
     per_arm_rows: dict[str, list[dict[str, Any]]] = {arm: [] for arm in arms}
     case_summaries: list[dict[str, Any]] = []
 
     with tempfile.TemporaryDirectory() as td:
-        tmp_base = Path(td)
+        tmp_base = Path(td).resolve()
         for idx, case in enumerate(cases):
-            cid = case["id"]
-            if mode == "export" and export_root is not None:
-                repo_dir = export_root / "repos" / cid
+            cid = _validate_case_id(case["id"])
+            if mode == "export" and export_root is not None and repos_root is not None:
+                repo_dir = repos_root / cid
+                if repo_dir.is_symlink():
+                    raise ValueError(f"refusing to overwrite symlink repo dir: {repo_dir}")
                 if repo_dir.exists():
+                    if not repo_dir.resolve().is_relative_to(repos_root.resolve()):
+                        raise ValueError(f"refusing to remove repo dir outside export root: {repo_dir}")
                     shutil.rmtree(repo_dir)
-                repo = materialize_case_repo(case, repo_dir)
+                repo = materialize_case_repo(case, repo_dir, allowed_root=repos_root)
                 repo_relpath = f"repos/{cid}"
             else:
-                repo = materialize_case_repo(case, tmp_base / cid)
+                repo = materialize_case_repo(case, tmp_base / cid, allowed_root=tmp_base)
                 repo_relpath = str(repo)
 
             packets = build_arm_prompts(

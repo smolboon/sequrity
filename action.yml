@@ -1,5 +1,5 @@
 name: "Sequrity — Repo-Adaptive Security & Compliance Gate"
-description: "Zero-dependency deterministic security pre-scanner (40 ReDoS-safe rules, redacted SARIF 2.1.0) and tailored LLM audit/PR bundle generator."
+description: "Zero-dependency deterministic security pre-scanner (50 ReDoS-safe rules, Python AST, redacted SARIF 2.1.0) and tailored LLM audit/PR bundle generator."
 branding:
   icon: "shield"
   color: "green"
@@ -268,6 +268,16 @@ runs:
             else:
                 help_txt = (rep_help.stdout or "") + "\n" + (rep_help.stderr or "")
                 rep_cmd = [sys.executable, cli, "report", target, "-o", report_file]
+                if diff_scoped and "--changed-only" in help_txt:
+                    rep_cmd.append("--changed-only")
+                    if base_ref and "--base" in help_txt:
+                        rep_cmd.extend(["--base", base_ref])
+                    if include_untracked and "--include-untracked" in help_txt:
+                        rep_cmd.append("--include-untracked")
+                if exclude_tests and "--exclude-tests" in help_txt:
+                    rep_cmd.append("--exclude-tests")
+                if ignore_rules and "--ignore-rules" in help_txt:
+                    rep_cmd.extend(["--ignore-rules", ignore_rules])
                 if baseline_file and "--baseline" in help_txt:
                     rep_cmd.extend(["--baseline", baseline_file])
                 if org_tier and "--org-tier" in help_txt:
@@ -328,7 +338,15 @@ runs:
 
         detail = data.get("outcome_detail") or "INCONCLUSIVE — 0 files scanned (Not Tested)"
         if blocked:
-            print(f"::error::sequrity gate blocked (fail-on={fail_on}): P0={p0}, P1={p1}, P2={p2}")
+            if isinstance(data.get("baseline"), dict) and isinstance(data["baseline"].get("new_by_severity"), dict):
+                nsev = data["baseline"]["new_by_severity"]
+                print(
+                    f"::error::sequrity gate blocked (fail-on={fail_on}): "
+                    f"new P0={int(nsev.get('P0', 0))}, P1={int(nsev.get('P1', 0))}, P2={int(nsev.get('P2', 0))} "
+                    f"(total P0={p0}, P1={p1}, P2={p2})"
+                )
+            else:
+                print(f"::error::sequrity gate blocked (fail-on={fail_on}): P0={p0}, P1={p1}, P2={p2}")
         elif inconclusive and allow_inconclusive:
             print(f"::warning::sequrity inconclusive (allow-inconclusive=true): {detail}")
         elif inconclusive:

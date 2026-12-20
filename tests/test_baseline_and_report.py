@@ -528,6 +528,98 @@ class TestHtmlSecurityDashboardAndBadges(unittest.TestCase):
             self.assertIn("symlink", err_dir_sym.lower())
             self.assertFalse((ext_dir / "sub").exists())
 
+    def test_phase_b_multiplicity_secret_redaction_pr_report_and_sha256_csp(self) -> None:
+        # 1. Baseline multiplicity: adding a 2nd identical finding in same file must be flagged NEW
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            base_file = repo / ".sequrity-baseline.json"
+            _write(
+                repo,
+                "k8s.yaml",
+                "spec:\n  containers:\n    - name: a\n      securityContext:\n        privileged: true\n",
+            )
+            rc_s, _, err_s = _run_cli(["scan", str(repo), "--save-baseline", str(base_file)])
+            self.assertEqual(rc_s, 0, err_s)
+
+            # Add 2nd identical privileged: true container in the same file
+            _write(
+                repo,
+                "k8s.yaml",
+                "spec:\n  containers:\n    - name: a\n      securityContext:\n        privileged: true\n"
+                "    - name: b\n      securityContext:\n        privileged: true\n",
+            )
+            rc_dup, out_dup, err_dup = _run_cli([
+                "scan", str(repo), "--baseline", str(base_file), "--fail-on", "P1", "--format", "json",
+            ])
+            self.assertEqual(rc_dup, 1, out_dup + err_dup)
+            d_dup = json.loads(out_dup)
+            self.assertEqual(d_dup["baseline"]["new_count"], 1)
+            self.assertEqual(d_dup["baseline"]["baselined_count"], 1)
+
+        # 2. Truncated secret in non-redacted rule snippet + URL token in package.json redacted everywhere + SHA-256 CSP
+        long_ant_key = "sk-ant-api03-" + ("A" * 85)
+        gh_url_tok = "ghp_" + "Z9y8X7w6" * 4
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(
+                repo,
+                "runner.py",
+                f'import subprocess\nsubprocess.run("curl -H \'x-api-key: {long_ant_key}\'", shell=True)\n',
+            )
+            _write(
+                repo,
+                "package.json",
+                json.dumps({"dependencies": {"jsonwebtoken": f"git+https://{gh_url_tok}@github.com/org/private.git"}}),
+            )
+            base_file = repo / ".sequrity-baseline.json"
+            _run_cli(["scan", str(repo), "--save-baseline", str(base_file)])
+            base_raw = base_file.read_text(encoding="utf-8")
+            self.assertNotIn("A" * 20, base_raw)
+
+            rc_r, html_doc, err_r = _run_cli(["report", str(repo)])
+            self.assertEqual(rc_r, 0, err_r)
+            self.assertNotIn("A" * 20, html_doc)
+            self.assertNotIn(gh_url_tok, html_doc)
+            # Strict SHA-256 CSP (no script-src 'unsafe-inline') + base-uri/form-action none
+            self.assertIn("script-src 'sha256-", html_doc)
+            self.assertNotIn("script-src 'unsafe-inline'", html_doc)
+            self.assertIn("base-uri 'none'", html_doc)
+            self.assertIn("form-action 'none'", html_doc)
+
+        # 3. PR-mode report & harden --pr --report block PR-head baseline & .sequrityignore tampering
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _git(repo, "init", "-b", "main")
+            _write(repo, "app.py", "print('clean')\n")
+            _write(repo, ".sequrity-baseline.json", json.dumps({"schema_version": 1, "entries": []}))
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "clean base")
+
+            _git(repo, "checkout", "-b", "feat/pr-report-tamper")
+            _write(repo, "app.py", "import pickle\npickle.loads(evil)\n")
+            _run_cli(["scan", str(repo), "--save-baseline", str(repo / ".sequrity-baseline.json")])
+            _write(repo, ".sequrityignore", "app.py\n")
+            _git(repo, "add", ".")
+            _git(repo, "commit", "-m", "tamper baseline and ignore on PR head")
+
+            rc_pr_rep, out_pr_rep, err_pr_rep = _run_cli([
+                "report", str(repo), "--changed-only", "--base", "main",
+                "--baseline", ".sequrity-baseline.json", "--format", "json",
+            ])
+            self.assertEqual(rc_pr_rep, 0, err_pr_rep)
+            rep_d = json.loads(out_pr_rep)
+            self.assertEqual(rep_d["verdict"], "BLOCK_MERGE")
+            self.assertEqual(rep_d["baseline"]["new_count"], 1)
+            self.assertEqual(rep_d["doctor"]["static_findings"]["total"], 1)
+
+            rc_hd_rep, _, err_hd_rep = _run_cli([
+                "harden", str(repo), "--pr", "--base", "main", "--report", str(repo / "pr-rep.html"),
+            ])
+            self.assertEqual(rc_hd_rep, 0, err_hd_rep)
+            pr_html = (repo / "pr-rep.html").read_text(encoding="utf-8")
+            self.assertIn("SEQ-PY-002", pr_html)
+            self.assertNotIn("0 static pre-scan leads", pr_html)
+
 
 if __name__ == "__main__":
     unittest.main()

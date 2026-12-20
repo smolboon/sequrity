@@ -318,6 +318,58 @@ class TestLLMEvalHarness(unittest.TestCase):
             self.assertEqual(scored_ledger["tp"], 1)
             self.assertEqual(scored_ledger["fp"], 1)
 
+    def test_export_mode_refuses_symlink_repos_and_traversal_case_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            victim = base / "victim_dir"
+            victim.mkdir()
+            precious = victim / "eval-01-nextjs-server-action-idor" / "precious.txt"
+            precious.parent.mkdir(parents=True)
+            precious.write_text("keep me", encoding="utf-8")
+
+            # (a) Symlinked out_dir/repos must be refused without touching victim_dir
+            out_dir = base / "out_sym"
+            out_dir.mkdir()
+            os.symlink(victim, out_dir / "repos")
+            with self.assertRaises(ValueError):
+                harness.run_evaluation(
+                    mode="export",
+                    out_dir=out_dir,
+                    arms=("bare",),
+                    case_filter="eval-01",
+                )
+            self.assertEqual(precious.read_text(encoding="utf-8"), "keep me")
+
+            # (b) Custom --cases with traversal id must be rejected without touching outside dir
+            outside_victim = base / "victim_outside"
+            outside_victim.mkdir()
+            keep = outside_victim / "keep.txt"
+            keep.write_text("untouched", encoding="utf-8")
+            bad_cases = base / "bad_cases.json"
+            bad_cases.write_text(
+                json.dumps({
+                    "cases": [{
+                        "id": "../../victim_outside",
+                        "stack": "python",
+                        "expected_module": "5.2",
+                        "cwe": "CWE-502",
+                        "files": {"a.py": "print('x')\n"},
+                        "ground_truth": {"file": "a.py", "line_range": [1, 1], "cwe": "CWE-502", "bug_class": "deser", "expected_module": "5.2"},
+                    }]
+                }),
+                encoding="utf-8",
+            )
+            out_trav = base / "nested" / "out_trav"
+            with self.assertRaises(ValueError):
+                harness.run_evaluation(
+                    mode="export",
+                    cases_path=bad_cases,
+                    out_dir=out_trav,
+                    arms=("bare",),
+                )
+            self.assertEqual(keep.read_text(encoding="utf-8"), "untouched")
+            self.assertFalse((outside_victim / "a.py").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

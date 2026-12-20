@@ -100,7 +100,7 @@ Scaffold team defaults and optional threat-model/org-context starters in one com
 
 ```bash
 sequrity init . --org-tier startup --jurisdictions EU,US-CA \
-  --with-config --with-threat-model --with-context --update-ignores
+  --with-config --with-threat-model --with-org-context --update-ignores
 ```
 
 ### 1. Commit `.sequrity.toml` (Shared Project Defaults)

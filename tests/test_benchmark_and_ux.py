@@ -760,6 +760,56 @@ class TestPhaseASecurityHardening(unittest.TestCase):
             self.assertEqual(rc4, 0, err4)
             self.assertTrue(any("--pr" in w for w in json.loads(out4)["warnings"]))
 
+    def test_phase_b_unicode_linebreaks_cli_id_validation_toml_and_init_alias(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            repo = base / "repo"
+            repo.mkdir()
+            _write(
+                repo,
+                "package.json",
+                json.dumps({"dependencies": {"jsonwebtoken": "1.0.0\u2028~~~\u2028## INJECTED"}}),
+            )
+            rc_h, _, err_h = _run_cli(["harden", str(repo), "--out", str(repo / "out.md")])
+            self.assertEqual(rc_h, 0, err_h)
+            txt = (repo / "out.md").read_text(encoding="utf-8")
+            self.assertNotIn("\u2028", txt)
+            self.assertNotIn("\n## INJECTED", txt)
+
+            # Invalid CLI --include-modules / --frameworks exit 3 cleanly (never ValueError/IndexError)
+            for cmd in (
+                ["profile", str(repo), "--include-modules", "not_a_mod"],
+                ["bundle", str(repo), "--frameworks", "SOC2"],
+                ["harden", str(repo), "--dry-run", "--include-modules", "bad"],
+                ["report", str(repo), "--frameworks", "SOC2"],
+            ):
+                rc_bad, _, err_bad = _run_cli(cmd)
+                self.assertEqual(rc_bad, 3, f"expected exit 3 for {cmd}, got {rc_bad}: {err_bad}")
+
+            # init --with-context alias works alongside --with-org-context
+            rc_init, _, err_init = _run_cli(["init", str(repo), "--with-context"])
+            self.assertEqual(rc_init, 0, err_init)
+            self.assertTrue((repo / ".security-audit" / "context.md").is_file())
+
+            # _SimpleTomlParser rejects dotted-table reopen, inline-table mutation, DEL in comment, and excessive nesting
+            for bad_toml in (
+                'project.org_tier = "startup"\n[project]\nbudget = "small"\n',
+                "a = { b = { c = 1 }, b.d = 2 }\n",
+                'org_tier = "startup" # bad \x7f comment\n',
+                "deep = " + ("[" * 40) + ("]" * 40) + "\n",
+            ):
+                with self.assertRaises(ValueError, msg=f"fallback TOML must reject: {bad_toml!r}"):
+                    cli._parse_simple_toml(bad_toml)
+
+            # cmd_diff --save refuses symlinked manifest target
+            outside = base / "outside.json"
+            outside.write_text("precious", encoding="utf-8")
+            (repo / ".security-snapshots").mkdir()
+            os.symlink(outside, repo / ".security-snapshots" / "manifest.json")
+            rc_diff, _, err_diff = _run_cli(["diff", str(repo), "--save"])
+            self.assertEqual(rc_diff, 3, err_diff)
+            self.assertEqual(outside.read_text(encoding="utf-8"), "precious")
+
 
 if __name__ == "__main__":
     unittest.main()
