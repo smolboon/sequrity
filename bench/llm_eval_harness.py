@@ -279,23 +279,21 @@ def _build_harden_bundles(
 
     out: dict[str, dict[str, Any]] = {}
     for budget in ("small", "medium"):
-        bundle_body, selected_mods = cli._apply_budget_to_profile(
+        final_bundle, eff_profile = cli._apply_budget_to_profile(
             profile,
             parts,
             modules,
             budget,
+            full_bytes=full_bytes,
             pr_mode=False,
             scan_result=scan_res,
             repo_context=repo_context,
             framework_defaults_md=fw_info["markdown"] or None,
             advise_md=advise_md,
         )
-        b_bytes = len(bundle_body.encode("utf-8"))
-        header_card = cli.format_profile_yaml(profile, full_bytes, b_bytes)
-        final_bundle = bundle_body.replace("\n\n---\n\n", f"\n\n{header_card}\n\n---\n\n", 1)
         out[f"harden-{budget}"] = {
             "guidance": final_bundle,
-            "selected_modules": selected_mods,
+            "selected_modules": list(eff_profile["all_modules"]),
             "static_findings": scan_res["total_findings"],
         }
     return out

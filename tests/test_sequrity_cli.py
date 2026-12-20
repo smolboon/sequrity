@@ -766,7 +766,7 @@ class TestCLICommands(unittest.TestCase):
         parser = cli.build_parser()
         root_help = parser.format_help()
         self.assertIn("pr-bundle", root_help)
-        for subcmd in ("harden", "profile", "bundle", "pr-bundle", "scan", "explain", "init", "doctor", "slice", "list", "diff", "advise", "validate-findings"):
+        for subcmd in ("harden", "profile", "bundle", "pr-bundle", "scan", "explain", "init", "doctor", "report", "slice", "list", "diff", "advise", "validate-findings"):
             rc, out, _ = self._run_cli([subcmd, "--help"])
             self.assertEqual(rc, 0, f"--help failed for {subcmd}")
             self.assertIn(subcmd, out)

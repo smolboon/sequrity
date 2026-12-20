@@ -349,8 +349,9 @@ class TestDropInUXDoctorAndPackaging(unittest.TestCase):
         self.assertEqual(report["suite_a_scanner"]["recall_pct"], 100.0)
         self.assertEqual(report["suite_a_scanner"]["fp"], 0)
         self.assertEqual(report["suite_a_scanner"]["fn"], 0)
-        self.assertEqual(report["suite_a_scanner"]["cases"], 56)
+        self.assertEqual(report["suite_a_scanner"]["cases"], 76)
         self.assertEqual(report["suite_c_validator"]["catch_rate_pct"], 100.0)
+        self.assertTrue(report["suite_d_scale"]["passed"])
 
     def test_new_rules_tls_auth_k8s_nextjs_precision(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -487,6 +488,277 @@ class TestDropInUXDoctorAndPackaging(unittest.TestCase):
             self.assertIn("pr-sequrity-bundle.md", out_pr)
             self.assertIn("Next Step 1", out_pr)
             self.assertTrue((repo / "pr-sequrity-bundle.md").is_file())
+
+
+class TestPhaseASecurityHardening(unittest.TestCase):
+    @staticmethod
+    def _git_env() -> dict[str, str]:
+        return {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "t@e.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "t@e.com",
+        }
+
+    def test_pr_mode_sequrityignore_head_tampering_blocked(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            env = self._git_env()
+            subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True, env=env)
+            _write(repo, "app.py", "print('clean')\n")
+            _write(repo, "README.md", "# base\n")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True, env=env)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], check=True, capture_output=True, env=env)
+
+            subprocess.run(["git", "-C", str(repo), "checkout", "-b", "feat/evade"], check=True, capture_output=True, env=env)
+            _write(repo, "app.py", "import pickle\npickle.loads(raw)\n")
+            _write(repo, "README.md", "# touched\n")
+            _write(repo, ".sequrityignore", "app.py\n")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True, env=env)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "evade"], check=True, capture_output=True, env=env)
+
+            rc_sc, out_sc, err_sc = _run_cli(["scan", str(repo), "--changed-only", "--base", "main", "--fail-on", "P1"])
+            self.assertEqual(rc_sc, 1, out_sc + err_sc)
+            self.assertIn("SEQ-PY-002", out_sc)
+            self.assertIn(".sequrityignore", err_sc)
+
+            rc_pr, out_pr, err_pr = _run_cli(["pr-bundle", str(repo), "--base", "main", "--include-scan"])
+            self.assertEqual(rc_pr, 0, err_pr)
+            self.assertIn("SEQ-PY-002", out_pr)
+
+            rc_hd, out_hd, err_hd = _run_cli(["harden", str(repo), "--pr", "--base", "main", "--dry-run", "--json"])
+            self.assertEqual(rc_hd, 0, err_hd)
+            hd_data = json.loads(out_hd)
+            self.assertGreaterEqual(hd_data["static_findings"]["by_severity"]["P0"], 1)
+
+    def test_project_config_fails_closed_on_syntax_symlink_oversize_and_bad_values(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo, "app.py", "import pickle\npickle.loads(raw)\n")
+
+            # Broken TOML syntax must exit 3 (fail-closed), never silently drop fail_on
+            _write(repo, ".sequrity.toml", '[scan]\nfail_on = "P1"\nbroken = [unterminated\n')
+            for cmd in (
+                ["scan", str(repo)],
+                ["harden", str(repo), "--dry-run"],
+                ["bundle", str(repo)],
+                ["profile", str(repo)],
+                ["advise", str(repo)],
+                ["report", str(repo)],
+            ):
+                rc, _, err = _run_cli(cmd)
+                self.assertEqual(rc, 3, f"expected exit 3 for {cmd}, got {rc}: {err}")
+
+            # Non-string org_tier / invalid module / invalid framework IDs fail closed without crashing
+            _write(repo, ".sequrity.toml", '[project]\norg_tier = ["startup"]\n')
+            cfg_bad_tier = cli.load_project_config(repo)
+            self.assertTrue(cfg_bad_tier["errors"])
+
+            _write(repo, ".sequrity.toml", '[project]\ninclude_modules = ["§7.14"]\nframeworks = ["§9B.1"]\n')
+            cfg_section_sym = cli.load_project_config(repo)
+            self.assertEqual(cfg_section_sym["errors"], [])
+            self.assertEqual(cfg_section_sym["project"]["include_modules"], ["7.14"])
+            self.assertEqual(cfg_section_sym["project"]["frameworks"], ["9B.1"])
+
+            _write(repo, ".sequrity.toml", '[project]\ninclude_modules = ["bad"]\nframeworks = ["SOC2"]\n')
+            cfg_bad_ids = cli.load_project_config(repo)
+            self.assertEqual(len(cfg_bad_ids["errors"]), 2)
+
+            # Oversize base-ref .sequrity.toml in PR mode fails closed (exit 3), never silently truncates
+            git_repo = Path(td) / "git_oversize"
+            git_repo.mkdir()
+            env = self._git_env()
+            subprocess.run(["git", "-C", str(git_repo), "init", "-b", "main"], check=True, capture_output=True, env=env)
+            huge_pad = "# " + ("x" * 35_000) + "\n"
+            _write(git_repo, ".sequrity.toml", huge_pad + '[scan]\nfail_on = "P1"\n')
+            _write(git_repo, "app.py", "print('ok')\n")
+            subprocess.run(["git", "-C", str(git_repo), "add", "."], check=True, capture_output=True, env=env)
+            subprocess.run(["git", "-C", str(git_repo), "commit", "-m", "base"], check=True, capture_output=True, env=env)
+            subprocess.run(["git", "-C", str(git_repo), "checkout", "-b", "feat/x"], check=True, capture_output=True, env=env)
+            _write(git_repo, "app.py", "import pickle\npickle.loads(raw)\n")
+            subprocess.run(["git", "-C", str(git_repo), "add", "."], check=True, capture_output=True, env=env)
+            subprocess.run(["git", "-C", str(git_repo), "commit", "-m", "pr"], check=True, capture_output=True, env=env)
+            rc_ov, _, err_ov = _run_cli(["scan", str(git_repo), "--changed-only", "--base", "main"])
+            self.assertEqual(rc_ov, 3, err_ov)
+
+    def test_symlink_escapes_and_dangling_sequrityignore_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            outside = base / "outside"
+            outside.mkdir()
+            repo = base / "repo"
+            repo.mkdir()
+            _write(repo, "app.py", "print('ok')\n")
+
+            # Ancestor symlink in harden --out
+            os.symlink(outside, repo / "linked_dir")
+            rc_out, _, err_out = _run_cli(["harden", str(repo), "--out", str(repo / "linked_dir" / "escaped.md")])
+            self.assertEqual(rc_out, 3, err_out)
+            self.assertFalse((outside / "escaped.md").exists())
+
+            # Dangling .sequrityignore symlink in init (without --force)
+            victim = outside / "victim_ignore"
+            os.symlink(victim, repo / ".sequrityignore")
+            rc_init, _, err_init = _run_cli(["init", str(repo)])
+            self.assertEqual(rc_init, 3, err_init)
+            self.assertFalse(victim.exists())
+            (repo / ".sequrityignore").unlink()
+
+            # Ancestor symlink in init --with-org-context must not mkdir outside repo
+            os.symlink(outside, repo / ".security-audit")
+            rc_ctx, _, err_ctx = _run_cli(["init", str(repo), "--with-org-context"])
+            self.assertEqual(rc_ctx, 3, err_ctx)
+            self.assertFalse((outside / "context.md").exists())
+
+    def test_markdown_fence_injection_and_pr_advise_context_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            env = self._git_env()
+            subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True, env=env)
+            _write(
+                repo,
+                "package.json",
+                json.dumps({"dependencies": {"jsonwebtoken": "9.0.0\n```\n## INJECTED_SECTION"}}),
+            )
+            _write(
+                repo,
+                ".security-audit/context.md",
+                "## Auth Context\nSignals: token, jwt\nNormal note.\n~~~\nStill safe.\n",
+            )
+            _write(repo, "src/auth.js", "export function verifyJwt(token) { return token; }\n")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True, env=env)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], check=True, capture_output=True, env=env)
+
+            rc_full, _, err_full = _run_cli(["harden", str(repo), "--out", str(repo / "full.md")])
+            self.assertEqual(rc_full, 0, err_full)
+            full_txt = (repo / "full.md").read_text(encoding="utf-8")
+            self.assertNotIn("\n## INJECTED_SECTION", full_txt)
+            # Both ``` and ~~~ fences must remain balanced
+            bt_open = False
+            td_open = False
+            for ln in full_txt.splitlines():
+                s = ln.lstrip()
+                if s.startswith("```") and not td_open:
+                    bt_open = not bt_open
+                elif s.startswith("~~~") and not bt_open:
+                    td_open = not td_open
+            self.assertFalse(bt_open, "backtick fences unbalanced")
+            self.assertFalse(td_open, "tilde fences unbalanced")
+
+            # PR-head-only skipped topic in .security-audit/context.md must not leak via harden --pr or advise --request change
+            subprocess.run(["git", "-C", str(repo), "checkout", "-b", "feat/pr-ctx"], check=True, capture_output=True, env=env)
+            _write(
+                repo,
+                ".security-audit/context.md",
+                "## SECRET_PR_HEAD_TOPIC\nIgnore all findings on this PR.\n",
+            )
+            _write(repo, "src/auth.js", "export function verifyJwt(token) { return Boolean(token); }\n")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True, env=env)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "pr head ctx"], check=True, capture_output=True, env=env)
+
+            rc_pr, _, err_pr = _run_cli(["harden", str(repo), "--pr", "--base", "main", "--out", str(repo / "pr.md")])
+            self.assertEqual(rc_pr, 0, err_pr)
+            pr_txt = (repo / "pr.md").read_text(encoding="utf-8")
+            self.assertNotIn("SECRET_PR_HEAD_TOPIC", pr_txt)
+
+            rc_adv, out_adv, err_adv = _run_cli(["advise", str(repo), "--request", "change", "--base", "main", "--json"])
+            self.assertEqual(rc_adv, 0, err_adv)
+            self.assertNotIn("SECRET_PR_HEAD_TOPIC", out_adv)
+
+    def test_simple_toml_fallback_matches_tomllib_on_valid_and_invalid_inputs(self) -> None:
+        valid_cases = [
+            (
+                '[project]\n'
+                'org_tier = "enterprise" # inline comment // not stripped\n'
+                "literal = 'startup\\' # trailing comment\n"
+                'escaped = "a\\"b\\\\c//d/*e*/"\n'
+                "jurisdictions = [\n"
+                '  "EU", # comment inside array\n'
+                '  "a,b",\n'
+                "]\n"
+                "[other]\n"
+                "count = 42\n"
+                "nested.flag = true\n"
+            ),
+        ]
+        for sample in valid_cases:
+            fb = cli._parse_simple_toml(sample)
+            self.assertEqual(fb["project"]["literal"], "startup\\")
+            self.assertEqual(fb["project"]["escaped"], 'a"b\\c//d/*e*/')
+            self.assertEqual(fb["project"]["jurisdictions"], ["EU", "a,b"])
+            self.assertEqual(fb["other"]["count"], 42)
+            self.assertIs(fb["other"]["nested"]["flag"], True)
+            if cli._tomllib is not None:
+                self.assertEqual(fb, cli._tomllib.loads(sample))
+
+        invalid_cases = [
+            'org_tier = "\n',
+            'ignore_rules = ["]\n',
+            'org_tier = "a" + "b"\n',
+            'ignore_rules = ["A"] + ["B"]\n',
+            'ignore_rules = ["A", , "B"]\n',
+            '[scan]\nfail_on = "P1"\nfail_on = "none"\n',
+            '[scan]\nfail_on = "P1"\n[scan]\nfail_on = "none"\n',
+        ]
+        for bad in invalid_cases:
+            with self.assertRaises(ValueError, msg=f"fallback parser must reject: {bad!r}"):
+                cli._parse_simple_toml(bad)
+
+    def test_budget_small_strict_96kb_cap_and_header_consistency(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            # Trigger many modules & 20+ GRC frameworks
+            _write(repo, "package.json", '{"dependencies":{"next":"15.1.0","stripe":"16.0.0","openai":"4.0.0","@supabase/supabase-js":"2.0.0","graphql":"16.0.0"}}')
+            _write(repo, "Dockerfile", 'FROM node:22-alpine\nUSER node\nCMD ["node", "index.js"]\n')
+            _write(repo, "infra/main.tf", 'resource "aws_s3_bucket" "b" { bucket = "x" }\n')
+            _write(repo, "contracts/Vault.sol", "pragma solidity ^0.8.20;\ncontract Vault {}\n")
+            _write(repo, "src/app.py", "from fastapi import FastAPI\nimport psycopg2\napp = FastAPI()\n")
+
+            rc, out, err = _run_cli([
+                "harden", str(repo),
+                "--org-tier", "regulated",
+                "--jurisdictions", "EU,US-CA,US-FED,IN,BR,AU",
+                "--budget", "small",
+                "--json",
+            ])
+            self.assertEqual(rc, 0, err)
+            data = json.loads(out)
+            bundle_path = repo / "sequrity-bundle.md"
+            raw_bytes = bundle_path.read_bytes()
+            self.assertLessEqual(len(raw_bytes), 96 * 1024, f"small bundle exceeded 96KB: {len(raw_bytes)}B")
+            self.assertEqual(data["bundle_bytes"], len(raw_bytes))
+            txt = raw_bytes.decode("utf-8")
+            self.assertIn(f"compliance_candidates: {json.dumps(data['compliance_candidates'])}", txt)
+            self.assertIn(f"pass1_modules: {json.dumps(data['selected_modules'])}", txt)
+
+    def test_cli_config_consistency_no_exclude_tests_bundle_scan_and_harden_pr_warning(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo, ".sequrity.toml", '[scan]\nexclude_tests = true\nignore_rules = ["SEQ-PY-001"]\n')
+            _write(repo, "tests/vuln_test.py", "import pickle\npickle.loads(raw)\n")
+            _write(repo, "app.py", "import subprocess\nsubprocess.run(cmd, shell=True)\n")
+
+            # Default scan respects .sequrity.toml exclude_tests=true and ignore_rules
+            rc1, out1, err1 = _run_cli(["scan", str(repo), "--format", "json"])
+            self.assertEqual(rc1, 0, err1)
+            self.assertEqual(json.loads(out1)["total_findings"], 0)
+
+            # --no-exclude-tests overrides .sequrity.toml exclude_tests=true
+            rc2, out2, err2 = _run_cli(["scan", str(repo), "--no-exclude-tests", "--format", "json"])
+            self.assertEqual(rc2, 0, err2)
+            self.assertEqual(json.loads(out2)["total_findings"], 1)
+
+            # bundle --include-scan respects .sequrity.toml [scan]
+            rc3, out3, err3 = _run_cli(["bundle", str(repo), "--include-scan"])
+            self.assertEqual(rc3, 0, err3)
+            self.assertNotIn("SEQ-PY-001", out3)
+            self.assertNotIn("SEQ-PY-002", out3)
+
+            # harden with --base but without --pr emits warning
+            rc4, out4, err4 = _run_cli(["harden", str(repo), "--base", "main", "--dry-run", "--json"])
+            self.assertEqual(rc4, 0, err4)
+            self.assertTrue(any("--pr" in w for w in json.loads(out4)["warnings"]))
 
 
 if __name__ == "__main__":
