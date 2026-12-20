@@ -8,9 +8,13 @@ from __future__ import annotations
 
 import base64
 import csv
+import gzip
 import hashlib
 import io
+import os
+import stat
 import tarfile
+import time
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -20,9 +24,84 @@ VERSION = "1.4.0"
 DIST_INFO = f"{NAME}-{VERSION}.dist-info"
 ROOT = Path(__file__).resolve().parent
 
+_DEFAULT_KEYWORDS = ("security", "appsec", "audit", "sarif", "compliance", "grc", "devsecops")
+_DEFAULT_CLASSIFIERS = (
+    "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Security",
+)
+_DEFAULT_PROJECT_URLS = (
+    ("Homepage", "https://github.com/smolboon/sequrity"),
+    ("Repository", "https://github.com/smolboon/sequrity"),
+)
+
+
+def _source_date_epoch() -> int:
+    raw = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            if val >= 0:
+                return val
+        except ValueError:
+            pass
+    return 0
+
+
+def _zip_date_time() -> tuple[int, int, int, int, int, int]:
+    epoch = _source_date_epoch()
+    if epoch <= 0:
+        return (1980, 1, 1, 0, 0, 0)
+    tm = time.gmtime(epoch)
+    if tm.tm_year < 1980:
+        return (1980, 1, 1, 0, 0, 0)
+    return (tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
+
+
+def _write_zip_entry(zf: zipfile.ZipFile, arcname: str, data: bytes) -> None:
+    zi = zipfile.ZipInfo(filename=arcname, date_time=_zip_date_time())
+    zi.compress_type = zipfile.ZIP_DEFLATED
+    zi.create_system = 3  # Unix
+    zi.external_attr = (stat.S_IFREG | 0o644) << 16
+    zf.writestr(zi, data, compress_type=zipfile.ZIP_DEFLATED)
+
+
+def _load_pyproject_metadata() -> tuple[tuple[str, ...], tuple[str, ...], tuple[tuple[str, str], ...]]:
+    pyproject = ROOT / "pyproject.toml"
+    if not pyproject.is_file():
+        return _DEFAULT_KEYWORDS, _DEFAULT_CLASSIFIERS, _DEFAULT_PROJECT_URLS
+    try:
+        import tomllib
+
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    except Exception:
+        return _DEFAULT_KEYWORDS, _DEFAULT_CLASSIFIERS, _DEFAULT_PROJECT_URLS
+    project = data.get("project") if isinstance(data, dict) else None
+    if not isinstance(project, dict):
+        return _DEFAULT_KEYWORDS, _DEFAULT_CLASSIFIERS, _DEFAULT_PROJECT_URLS
+    kw_raw = project.get("keywords")
+    keywords = tuple(str(k) for k in kw_raw) if isinstance(kw_raw, list) else _DEFAULT_KEYWORDS
+    cls_raw = project.get("classifiers")
+    classifiers = tuple(str(c) for c in cls_raw) if isinstance(cls_raw, list) else _DEFAULT_CLASSIFIERS
+    urls_raw = project.get("urls")
+    urls = (
+        tuple((str(k), str(v)) for k, v in urls_raw.items())
+        if isinstance(urls_raw, dict)
+        else _DEFAULT_PROJECT_URLS
+    )
+    return keywords, classifiers, urls
+
 
 def _metadata_text() -> str:
     readme = (ROOT / "README.md").read_text(encoding="utf-8") if (ROOT / "README.md").is_file() else ""
+    keywords, classifiers, project_urls = _load_pyproject_metadata()
     headers = [
         "Metadata-Version: 2.1",
         f"Name: {NAME}",
@@ -31,11 +110,16 @@ def _metadata_text() -> str:
         "Home-page: https://github.com/smolboon/sequrity",
         "Author: smolboon",
         "License: MIT",
-        "Requires-Python: >=3.10",
-        "Description-Content-Type: text/markdown",
-        "",
-        readme,
     ]
+    if keywords:
+        headers.append(f"Keywords: {','.join(keywords)}")
+    for classifier in classifiers:
+        headers.append(f"Classifier: {classifier}")
+    headers.append("Requires-Python: >=3.10")
+    headers.append("Description-Content-Type: text/markdown")
+    for label, url in project_urls:
+        headers.append(f"Project-URL: {label}, {url}")
+    headers.extend(["", readme])
     return "\n".join(headers)
 
 
@@ -67,7 +151,7 @@ def _write_dist_info(zf: zipfile.ZipFile, rows: list[tuple[str, str, str]]) -> N
     if lic.is_file():
         files.append((f"{DIST_INFO}/LICENSE", lic.read_bytes()))
     for arcname, data in files:
-        zf.writestr(arcname, data)
+        _write_zip_entry(zf, arcname, data)
         rows.append(_record_row(arcname, data))
 
     buf = io.StringIO()
@@ -75,7 +159,7 @@ def _write_dist_info(zf: zipfile.ZipFile, rows: list[tuple[str, str, str]]) -> N
     for row in rows:
         writer.writerow(row)
     writer.writerow((f"{DIST_INFO}/RECORD", "", ""))
-    zf.writestr(f"{DIST_INFO}/RECORD", buf.getvalue().encode("utf-8"))
+    _write_zip_entry(zf, f"{DIST_INFO}/RECORD", buf.getvalue().encode("utf-8"))
 
 
 def get_requires_for_build_wheel(config_settings: dict[str, Any] | None = None) -> list[str]:
@@ -124,7 +208,7 @@ def build_wheel(
     with zipfile.ZipFile(wheel_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for arcname, src in payloads:
             data = src.read_bytes()
-            zf.writestr(arcname, data)
+            _write_zip_entry(zf, arcname, data)
             rows.append(_record_row(arcname, data))
         _write_dist_info(zf, rows)
     return wheel_name
@@ -141,7 +225,7 @@ def build_editable(
     pth_data = (str(ROOT) + "\n").encode("utf-8")
     rows: list[tuple[str, str, str]] = []
     with zipfile.ZipFile(wheel_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr(pth_name, pth_data)
+        _write_zip_entry(zf, pth_name, pth_data)
         rows.append(_record_row(pth_name, pth_data))
         _write_dist_info(zf, rows)
     return wheel_name
@@ -162,13 +246,32 @@ def build_sdist(sdist_directory: str, config_settings: dict[str, Any] | None = N
         "sequrity/__init__.py",
         "sequrity/__main__.py",
     ]
-    with tarfile.open(sdist_path, "w:gz") as tf:
-        for rel in files:
-            src = ROOT / rel
-            if src.is_file():
-                tf.add(src, arcname=f"{prefix}/{rel}")
-        meta = _metadata_text().encode("utf-8")
-        info = tarfile.TarInfo(name=f"{prefix}/PKG-INFO")
-        info.size = len(meta)
-        tf.addfile(info, io.BytesIO(meta))
+    mtime = _source_date_epoch()
+    with open(sdist_path, "wb") as raw_fh:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_fh, mtime=mtime) as gz_fh:
+            with tarfile.open(fileobj=gz_fh, mode="w", format=tarfile.PAX_FORMAT) as tf:
+                for rel in files:
+                    src = ROOT / rel
+                    if not src.is_file():
+                        raise FileNotFoundError(f"Required sdist file missing: {rel}")
+                    data = src.read_bytes()
+                    info = tarfile.TarInfo(name=f"{prefix}/{rel}")
+                    info.size = len(data)
+                    info.mode = 0o644
+                    info.uid = 0
+                    info.gid = 0
+                    info.uname = ""
+                    info.gname = ""
+                    info.mtime = mtime
+                    tf.addfile(info, io.BytesIO(data))
+                meta = _metadata_text().encode("utf-8")
+                info = tarfile.TarInfo(name=f"{prefix}/PKG-INFO")
+                info.size = len(meta)
+                info.mode = 0o644
+                info.uid = 0
+                info.gid = 0
+                info.uname = ""
+                info.gname = ""
+                info.mtime = mtime
+                tf.addfile(info, io.BytesIO(meta))
     return sdist_name
