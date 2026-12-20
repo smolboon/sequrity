@@ -4,8 +4,8 @@
 Python 3.10+ stdlib only. Zero network calls. Zero external dependencies.
 
 Suites:
-  A. Static Pre-Scanner Precision & Recall (48 realistic production-shaped cases:
-     24 vulnerable + 24 clean patterns across 12 stacks).
+  A. Static Pre-Scanner Precision & Recall (56 realistic production-shaped cases:
+     28 vulnerable + 28 clean patterns across 14 stacks).
   B. Adaptive Router, Context Reduction & Monorepo Signal Hygiene (8 realistic repos).
   C. Mechanical Findings Validator Adversarial Gate (12 valid + adversarial payloads).
 
@@ -41,7 +41,7 @@ def _write(base: Path, rel: str, content: str) -> Path:
 
 
 def _scanner_cases() -> list[dict[str, Any]]:
-    """48 realistic production-shaped benchmark cases (24 vulnerable, 24 clean)."""
+    """56 realistic production-shaped benchmark cases (28 vulnerable, 28 clean)."""
     fake_aws = "AKIA" + "BENCHMARK0123456"
     return [
         # --- 24 VULNERABLE CASES (TRUE POSITIVES) ---
@@ -365,7 +365,44 @@ def _scanner_cases() -> list[dict[str, Any]]:
                 "contracts/Treasury.sol": "pragma solidity ^0.8.24;\ncontract Treasury { function sweep() external { require(tx.origin == msg.sender); } }\n",
             },
         },
-        # --- 24 CLEAN PRODUCTION CASES (TRUE NEGATIVES -> MUST BE 0 FP) ---
+        {
+            "id": "vuln-tls-disabled-node-python",
+            "stack": "tls-node-python",
+            "expected_rules": ["SEQ-TLS-001"],
+            "files": {
+                "src/http.ts": "const agent = new https.Agent({ rejectUnauthorized: false });\n",
+                "src/fetch.py": "r = requests.get('https://internal.example.com', verify=False)\n",
+            },
+        },
+        {
+            "id": "vuln-weak-jwt-and-django-insecure-secret",
+            "stack": "auth-secrets",
+            "expected_rules": ["SEQ-AUTH-002"],
+            "files": {
+                "app/settings.py": 'SECRET_KEY = "django-insecure-bench1234567890"\n',
+                "app/auth.ts": 'const token = jwt.sign({ sub: user.id }, "changeme");\n',
+            },
+        },
+        {
+            "id": "vuln-k8s-hostnetwork-and-sysadmin-cap",
+            "stack": "kubernetes",
+            "expected_rules": ["SEQ-K8S-002"],
+            "files": {
+                "k8s/pod.yaml": (
+                    "apiVersion: v1\nkind: Pod\nspec:\n  hostNetwork: true\n  containers:\n"
+                    "    - name: app\n      securityContext:\n        capabilities:\n          add:\n            - SYS_ADMIN\n"
+                )
+            },
+        },
+        {
+            "id": "vuln-nextjs-svg-without-csp",
+            "stack": "nextjs-react",
+            "expected_rules": ["SEQ-NEXT-001"],
+            "files": {
+                "next.config.mjs": "export default {\n  images: {\n    dangerouslyAllowSVG: true,\n  },\n};\n",
+            },
+        },
+        # --- 28 CLEAN PRODUCTION CASES (TRUE NEGATIVES -> MUST BE 0 FP) ---
         {
             "id": "clean-tf-alb-443-80-and-egress",
             "stack": "terraform",
@@ -717,6 +754,52 @@ def _scanner_cases() -> list[dict[str, Any]]:
                 "scripts/tool.py": "subprocess.run('make build', shell=True)  # sequrity-ignore: SEQ-PY-001\n",
             },
         },
+        {
+            "id": "clean-tls-verified-node-python",
+            "stack": "tls-node-python",
+            "expected_rules": [],
+            "files": {
+                "src/http.ts": "// Never set rejectUnauthorized: false in prod\nconst agent = new https.Agent({ rejectUnauthorized: true });\n",
+                "src/fetch.py": "r = requests.get('https://api.example.com', verify=True)\n",
+            },
+        },
+        {
+            "id": "clean-env-loaded-signing-secret",
+            "stack": "auth-secrets",
+            "expected_rules": [],
+            "files": {
+                "app/settings.py": "SECRET_KEY = os.environ['SECRET_KEY']\n",
+                "app/auth.ts": "const token = jwt.sign({ sub: user.id }, process.env.JWT_SECRET!);\n",
+            },
+        },
+        {
+            "id": "clean-k8s-drop-all-capabilities",
+            "stack": "kubernetes",
+            "expected_rules": [],
+            "files": {
+                "k8s/pod.yaml": (
+                    "apiVersion: v1\nkind: Pod\nspec:\n  hostNetwork: false\n  containers:\n"
+                    "    - name: app\n      securityContext:\n        allowPrivilegeEscalation: false\n"
+                    "        capabilities:\n          drop:\n            - ALL\n"
+                )
+            },
+        },
+        {
+            "id": "clean-nextjs-svg-with-sandbox-csp",
+            "stack": "nextjs-react",
+            "expected_rules": [],
+            "files": {
+                "next.config.mjs": (
+                    "export default {\n"
+                    "  images: {\n"
+                    "    dangerouslyAllowSVG: true,\n"
+                    "    contentDispositionType: 'attachment',\n"
+                    "    contentSecurityPolicy: \"default-src 'self'; script-src 'none'; sandbox;\",\n"
+                    "  },\n"
+                    "};\n"
+                )
+            },
+        },
     ]
 
 
@@ -1064,7 +1147,7 @@ def format_markdown(report: dict[str, Any]) -> str:
         "",
         "| Suite | Scope | Key Metric | Status |",
         "|---|---|---|---|",
-        f"| **A. Static Scanner** | {a['cases']} realistic cases (24 vuln + 24 clean) | Precision **{a['precision_pct']}%** · Recall **{a['recall_pct']}%** · FP={a['fp']} · FN={a['fn']} ({a['elapsed_ms']}ms) | {'PASS' if a['passed'] else 'FAIL'} |",
+        f"| **A. Static Scanner** | {a['cases']} realistic cases (28 vuln + 28 clean) | Precision **{a['precision_pct']}%** · Recall **{a['recall_pct']}%** · FP={a['fp']} · FN={a['fn']} ({a['elapsed_ms']}ms) | {'PASS' if a['passed'] else 'FAIL'} |",
         f"| **B. Adaptive Router** | {b['scenarios']} multi-file repos & monorepo PR diff | Avg context reduction **-{b['avg_reduction_pct']}%** · 0 noisy-stack leaks | {'PASS' if b['passed'] else 'FAIL'} |",
         f"| **C. Findings Gate** | {c['cases']} valid + adversarial payloads | Adversarial catch rate **{c['catch_rate_pct']}%** ({c['adversarial_caught']}/{c['adversarial_total']}) | {'PASS' if c['passed'] else 'FAIL'} |",
         "",

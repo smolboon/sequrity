@@ -27,11 +27,11 @@
       "id": "ci_qa_gate",
       "type": "security",
       "label": "Self-Verification CI",
-      "sublabel": "21-check QA + 147 tests",
+      "sublabel": "21-check QA + 151 tests",
       "tag": "SHA-pinned CI",
       "pos": [360, 48],
       "size": [224, 72],
-      "explanation": "GitHub Actions workflow (permissions: {}, 40-char SHA checkout) validates 333 anchors, 538 §X.Y refs, 136/136 slices, 32+36 ReDoS-safe rules, 20 framework defaults, Part 9 freshness stamps, action.yml & pre-commit hooks, 147 stdlib tests, 48-case precision/recall benchmark, and live uses: ./ dogfooding.",
+      "explanation": "GitHub Actions workflow (permissions: {}, 40-char SHA checkout) validates 333 anchors, 538 §X.Y refs, 136/136 slices, 32+40 ReDoS-safe rules, 20 framework defaults, Part 9 freshness stamps, action.yml & pre-commit hooks, 151 stdlib tests, 56-case precision/recall benchmark, and live uses: ./ dogfooding.",
       "sources": [
         { "path": "scripts/validate_sequrity.py", "line": 1, "end_line": 1318, "label": "21-check validator" },
         { "path": "tests/test_sequrity_cli.py", "line": 1, "end_line": 1371, "label": "CLI & UX test suite" },
@@ -71,11 +71,11 @@
       "id": "cli_router",
       "type": "backend",
       "label": "Phase-0 Profiler & Router",
-      "sublabel": "profile / advise / doctor",
+      "sublabel": "harden / advise / doctor",
       "tag": "100% routing",
       "pos": [360, 240],
       "size": [224, 72],
-      "explanation": "Fingerprints manifests, lockfiles, workflows, code signals, framework defaults, and --jurisdictions flags to route 100% of security (§X.Y) and 36 GRC frameworks; includes advise, doctor, init --drop-in, and surface drift diff.",
+      "explanation": "Fingerprints manifests, lockfiles, workflows, code signals, framework defaults, .sequrity.toml, and --jurisdictions flags to route 100% of security (§X.Y) and 36 GRC frameworks; includes 1-command harden, advise, doctor, init --drop-in, and surface drift diff.",
       "sources": [
         { "path": "scripts/sequrity_cli.py", "line": 190, "end_line": 270, "label": "Signal & geo maps" },
         { "path": "scripts/sequrity_cli.py", "line": 1445, "end_line": 1565, "label": "scan_repo profiler" },
@@ -86,9 +86,9 @@
       "id": "static_scanner",
       "type": "security",
       "label": "Static Pre-Scanner",
-      "sublabel": "36 rules · Action & hooks",
+      "sublabel": "40 rules · Action & hooks",
       "tag": "Redacted SARIF",
-      "explanation": "Runs 36 zero-dependency ReDoS-safe rules (with context-aware FP guards for Terraform, DOMPurify, and stateless Spring JWT) plus validate-findings mechanical verdict gating; packaged via pyproject.toml, action.yml, and .pre-commit-hooks.yaml.",
+      "explanation": "Runs 40 zero-dependency ReDoS-safe rules (with context-aware FP guards for Terraform, DOMPurify, stateless Spring JWT, K8s drop ALL, and Next.js SVG CSP) plus validate-findings mechanical verdict gating; packaged via pyproject.toml, action.yml, and .pre-commit-hooks.yaml.",
       "pos": [360, 410],
       "size": [224, 72],
       "sources": [
@@ -178,9 +178,9 @@
       "dot": "rose",
       "title": "Zero-Dependency Guardrails",
       "items": [
-        "36 ReDoS-safe scan rules (100% precision/recall on 48-case bench)",
-        "Drop-in sequrity CLI (uvx/pipx), action.yml & pre-commit hooks",
-        "21-check CI validates 136/136 slices, 538 §refs & 147 tests"
+        "40 ReDoS-safe scan rules (100% precision/recall on 56-case bench)",
+        "1-command sequrity harden (uvx/pipx), .sequrity.toml, action.yml & hooks",
+        "21-check CI validates 136/136 slices, 538 §refs & 151 tests"
       ]
     }
   ]

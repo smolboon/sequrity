@@ -349,7 +349,144 @@ class TestDropInUXDoctorAndPackaging(unittest.TestCase):
         self.assertEqual(report["suite_a_scanner"]["recall_pct"], 100.0)
         self.assertEqual(report["suite_a_scanner"]["fp"], 0)
         self.assertEqual(report["suite_a_scanner"]["fn"], 0)
+        self.assertEqual(report["suite_a_scanner"]["cases"], 56)
         self.assertEqual(report["suite_c_validator"]["catch_rate_pct"], 100.0)
+
+    def test_new_rules_tls_auth_k8s_nextjs_precision(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo, "bad/tls.js", "const a = new https.Agent({ rejectUnauthorized: false });\n")
+            _write(repo, "bad/auth.py", 'SECRET_KEY = "django-insecure-abcdef123456"\n')
+            _write(
+                repo,
+                "bad/pod.yaml",
+                "spec:\n  hostNetwork: true\n  containers:\n    - securityContext:\n        capabilities:\n          add:\n            - SYS_ADMIN\n",
+            )
+            _write(repo, "bad/next.config.mjs", "export default { images: { dangerouslyAllowSVG: true } };\n")
+
+            _write(repo, "ok/tls.js", "// rejectUnauthorized: false\nconst a = new https.Agent({ rejectUnauthorized: true });\n")
+            _write(repo, "ok/auth.py", "SECRET_KEY = os.environ['SECRET_KEY']\n")
+            _write(
+                repo,
+                "ok/pod.yaml",
+                "spec:\n  containers:\n    - securityContext:\n        allowPrivilegeEscalation: false\n        capabilities:\n          drop:\n            - ALL\n",
+            )
+            _write(
+                repo,
+                "ok/next.config.mjs",
+                "export default { images: { dangerouslyAllowSVG: true, contentSecurityPolicy: \"default-src 'self'; sandbox;\" } };\n",
+            )
+            res = cli.run_static_scan(repo, only_rules={"SEQ-TLS-001", "SEQ-AUTH-002", "SEQ-K8S-002", "SEQ-NEXT-001"})
+            self.assertEqual(
+                {(f["rule_id"], f["file"]) for f in res["findings"]},
+                {
+                    ("SEQ-TLS-001", "bad/tls.js"),
+                    ("SEQ-AUTH-002", "bad/auth.py"),
+                    ("SEQ-K8S-002", "bad/pod.yaml"),
+                    ("SEQ-NEXT-001", "bad/next.config.mjs"),
+                },
+            )
+            # SEQ-AUTH-002 redacts django-insecure value
+            auth_f = next(f for f in res["findings"] if f["rule_id"] == "SEQ-AUTH-002")
+            self.assertNotIn("abcdef123456", auth_f["snippet"])
+
+    def test_project_config_defaults_cli_precedence_and_doctor_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo, "app.py", "print('ok')\n")
+            rc_init, out_init, err_init = _run_cli(["init", str(repo), "--org-tier", "enterprise", "--jurisdictions", "EU,IN", "--with-config"])
+            self.assertEqual(rc_init, 0, err_init)
+            self.assertIn(".sequrity.toml: wrote file", out_init)
+            cfg_text = (repo / ".sequrity.toml").read_text(encoding="utf-8")
+
+            # Python 3.10 fallback parser must agree with tomllib
+            parsed_fb = cli._parse_simple_toml(cfg_text)
+            self.assertEqual(parsed_fb["project"]["org_tier"], "enterprise")
+            self.assertEqual(parsed_fb["project"]["jurisdictions"], ["EU", "IN"])
+            self.assertEqual(parsed_fb["scan"]["fail_on"], "P1")
+
+            # Profile inherits org_tier & jurisdictions from .sequrity.toml, but CLI flag overrides
+            rc_p1, out_p1, _ = _run_cli(["profile", str(repo), "--json"])
+            self.assertEqual(rc_p1, 0)
+            d1 = json.loads(out_p1)
+            self.assertEqual(d1["org_tier"], "enterprise")
+            self.assertIn("9B.4", d1["compliance_candidates"])
+
+            rc_p2, out_p2, _ = _run_cli(["profile", str(repo), "--org-tier", "startup", "--json"])
+            self.assertEqual(rc_p2, 0)
+            self.assertEqual(json.loads(out_p2)["org_tier"], "startup")
+
+            # Doctor warns on typo/unknown key in .sequrity.toml
+            _write(repo, ".sequrity.toml", '[project]\norg_tier = "startup"\nbogus_key = "x"\n')
+            rc_doc, out_doc, _ = _run_cli(["doctor", str(repo), "--json"])
+            self.assertEqual(rc_doc, 0)
+            by_id = {c["id"]: c for c in json.loads(out_doc)["checks"]}
+            self.assertEqual(by_id["project_config"]["status"], "warn")
+            self.assertIn("bogus_key", by_id["project_config"]["detail"])
+
+    def test_project_config_pr_mode_blocks_head_tampering(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            git_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "Test",
+                "GIT_AUTHOR_EMAIL": "t@e.com",
+                "GIT_COMMITTER_NAME": "Test",
+                "GIT_COMMITTER_EMAIL": "t@e.com",
+            }
+            subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True, env=git_env)
+            _write(repo, ".sequrity.toml", '[scan]\nfail_on = "P1"\nignore_rules = []\n')
+            _write(repo, "app.py", "print('clean')\n")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True, env=git_env)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "base"], check=True, capture_output=True, env=git_env)
+
+            subprocess.run(["git", "-C", str(repo), "checkout", "-b", "feat/tamper"], check=True, capture_output=True, env=git_env)
+            # Attacker tries to disable SEQ-PY-002 and weaken fail_on on PR head
+            _write(repo, ".sequrity.toml", '[scan]\nfail_on = "none"\nignore_rules = ["SEQ-PY-002"]\n')
+            _write(repo, "app.py", "pickle.loads(raw)\n")
+            subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True, env=git_env)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "tamper"], check=True, capture_output=True, env=git_env)
+
+            rc, out, err = _run_cli(["scan", str(repo), "--changed-only", "--base", "main", "--format", "text"])
+            self.assertEqual(rc, 1, out + err)
+            self.assertIn("SEQ-PY-002", out)
+            self.assertIn("modified on PR head", err)
+
+    def test_harden_full_and_pr_budgets_and_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            _write(repo, "package.json", '{"dependencies":{"next":"15.1.0","stripe":"16.0.0"}}')
+            _write(repo, "app/page.tsx", "export function P({ h }: { h: string }) { return <div dangerouslySetInnerHTML={{ __html: h }} />; }\n")
+            _write(repo, "Dockerfile", 'FROM node:22-alpine\nUSER node\nCMD ["node", "server.js"]\n')
+
+            # Dry-run writes nothing
+            rc_dry, out_dry, err_dry = _run_cli(["harden", str(repo), "--dry-run", "--json"])
+            self.assertEqual(rc_dry, 0, err_dry)
+            dry_data = json.loads(out_dry)
+            self.assertTrue(dry_data["dry_run"])
+            self.assertFalse((repo / "sequrity-bundle.md").exists())
+            self.assertFalse((repo / ".gitignore").exists())
+
+            # Small budget writes bundle <= 96KB (or trimmed) and prepares ignores
+            rc_sm, out_sm, err_sm = _run_cli(["harden", str(repo), "--budget", "small", "--with-config", "--json"])
+            self.assertEqual(rc_sm, 0, err_sm)
+            sm_data = json.loads(out_sm)
+            self.assertEqual(sm_data["budget"], "small")
+            self.assertTrue((repo / "sequrity-bundle.md").is_file())
+            self.assertTrue((repo / ".gitignore").is_file())
+            self.assertTrue((repo / ".dockerignore").is_file())
+            self.assertTrue((repo / ".sequrity.toml").is_file())
+            bundle_txt = (repo / "sequrity-bundle.md").read_text(encoding="utf-8")
+            self.assertIn("SEQ-JS-001", bundle_txt)
+            self.assertIn("Phase-0 Audit Reconnaissance", bundle_txt)
+            self.assertGreater(sm_data["context_reduction_pct"], 75.0)
+
+            # PR mode with explicit --files writes pr-sequrity-bundle.md
+            rc_pr, out_pr, err_pr = _run_cli(["harden", str(repo), "--pr", "--files", "app/page.tsx"])
+            self.assertEqual(rc_pr, 0, err_pr)
+            self.assertIn("pr-sequrity-bundle.md", out_pr)
+            self.assertIn("Next Step 1", out_pr)
+            self.assertTrue((repo / "pr-sequrity-bundle.md").is_file())
 
 
 if __name__ == "__main__":

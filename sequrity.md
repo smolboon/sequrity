@@ -12,7 +12,7 @@ Don't read this file linearly! **Drop `sequrity.md` into your repo** (or generat
 
 > **30-Second Drop-In Quickstart:**
 > - **Zero-CLI (drop-in file + any LLM):** Drop `sequrity.md` into your repo root and paste: *"Read `sequrity.md` Part 0 and run Prompt A (full hardening) or Prompt B (PR diff gate) on this repository."*
-> - **With the zero-dependency CLI (`uvx` / `python3`):** Run `sequrity init . --drop-in --update-ignores` → `sequrity doctor .` → `sequrity bundle . --include-scan -o sequrity-bundle.md` (cuts prompt size by ~75–90%) → paste the bundle into any LLM.
+> - **1-Command Hardening CLI (`uvx` / `python3`):** Run `sequrity harden .` (or `sequrity harden . --pr` for PR diffs) → prepares ignores, runs recon + pre-scan, writes a budget-tuned `sequrity-bundle.md` (~75–90% smaller), and prints your ready-to-paste LLM prompt.
 
 | Track | Best For | Time | Spoon-Fed Action |
 |---|---|---|---|

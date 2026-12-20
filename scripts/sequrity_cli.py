@@ -2,13 +2,14 @@
 """Zero-dependency CLI companion for sequrity.md (Python 3.10+ stdlib only).
 
 Subcommands:
+  harden            <repo>   1-command repo/PR hardening workflow (ignores + recon + leads + budget-tuned bundle)
   profile           <repo>   Fingerprint a repo and emit its filled Repo Profile Card + token savings
   bundle            <repo>   Generate a custom repo-tailored .md playbook containing ONLY matched modules
   pr-bundle         <repo>   Generate a tiny git-diff-scoped PR Gate bundle (~90-97% context reduction)
-  scan              <repo>   Fast deterministic local pre-scanner (36 ReDoS-safe rules; text/JSON/MD/SARIF)
-  explain           <id>     Explain a SEQ-* rule (or list all 36 rules) and show its sequrity.md section
-  init              <repo>   Scaffold .sequrityignore, optional drop-in sequrity.md/THREAT-MODEL.md & CI snippets
-  doctor            <repo>   Fast repo security-setup health check (.gitignore, context, CI, scan leads & next step)
+  scan              <repo>   Fast deterministic local pre-scanner (40 ReDoS-safe rules; text/JSON/MD/SARIF)
+  explain           <id>     Explain a SEQ-* rule (or list all 40 rules) and show its sequrity.md section
+  init              <repo>   Scaffold .sequrityignore, optional drop-in sequrity.md/THREAT-MODEL.md/.sequrity.toml & CI snippets
+  doctor            <repo>   Fast repo security-setup health check (.gitignore, .sequrity.toml, context, CI & next step)
   slice             <ids..>  Extract exact Part (e.g., 6, 7, 9A), module (e.g., 2.7, 7.14), or SEQ-* rule
   list                       List all available Part and module IDs with line/token sizes
   diff              <repo>   Snapshot and diff a repo's security-relevant surface manifest
@@ -36,6 +37,11 @@ import sys
 import unicodedata
 from pathlib import Path
 from typing import Any, NamedTuple
+
+try:
+    import tomllib as _tomllib
+except ModuleNotFoundError:  # Python 3.10 stdlib fallback
+    _tomllib = None
 
 CLI_VERSION = "1.4.0"
 
@@ -280,7 +286,7 @@ ORG_TIER_BASELINES: dict[str, list[str]] = {
 
 SEV_RANK: dict[str, int] = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 
-# 26 line-level ReDoS-safe deterministic rules + 10 structural multi-line analyzers = 36 total rules
+# 30 line-level ReDoS-safe deterministic rules + 10 structural multi-line analyzers = 40 total rules
 SCAN_RULES: list[dict[str, Any]] = [
     {
         "id": "SEQ-SEC-001",
@@ -617,6 +623,67 @@ SCAN_RULES: list[dict[str, Any]] = [
         "redact": False,
         "regex": re.compile(r"""\bPickleSerializer\b|["']autoescape["']\s*:\s*False\b|\bapp\.run\([^)\n]*\bdebug\s*=\s*True\b"""),
         "remediation": "Use Django JSONSerializer, keep template autoescape enabled, and never ship Flask `app.run(debug=True)` in production (§7.11, §5.4).",
+    },
+    {
+        "id": "SEQ-TLS-001",
+        "title": "TLS Certificate Verification Disabled in Node.js or Python",
+        "severity": "P1",
+        "cwe": "CWE-295",
+        "module": "3.5",
+        "controls": "SOC2:CC6.7 | ISO27001:A.8.24",
+        "globs": ["*.js", "*.jsx", "*.ts", "*.tsx", "*.mjs", "*.cjs", "*.py", "*.env*", "*.yml", "*.yaml"],
+        "redact": False,
+        "regex": re.compile(
+            r"\brejectUnauthorized\s*:\s*false\b"
+            r"|\bNODE_TLS_REJECT_UNAUTHORIZED\s*[:=]\s*[\"']?0[\"']?"
+            r"|\b(?:requests|httpx)\.(?:get|post|put|delete|patch|head|options|request|Session|Client|AsyncClient)\([^)\n]{0,200}\bverify\s*=\s*False\b"
+            r"|\bssl\._create_unverified_context\s*\("
+        ),
+        "remediation": "Remove `rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, `verify=False`, and `_create_unverified_context()`; trust a scoped CA bundle instead (§3.5).",
+    },
+    {
+        "id": "SEQ-AUTH-002",
+        "title": "Hardcoded Weak or Default JWT / Session Signing Secret",
+        "severity": "P0",
+        "cwe": "CWE-321",
+        "module": "4.4",
+        "controls": "SOC2:CC6.1 | ISO27001:A.8.24",
+        "globs": ["*.py", "*.js", "*.jsx", "*.ts", "*.tsx", "*.mjs", "*.cjs", "*.env*", "*.rb", "*.go", "*.java", "*.kt", "*.php"],
+        "redact": True,
+        "regex": re.compile(
+            r"""["']django-insecure-[^"'\n]{6,}["']"""
+            r"""|\b(?:JWT_SECRET|SESSION_SECRET|SECRET_KEY|APP_SECRET|SIGNING_SECRET)\s*[:=]\s*["'](?:secret|changeme|change[-_]?me|default|dev|development|test|password|supersecret|mysecret|keyboard cat|123456|replace[-_]?me)["']"""
+            r"""|\bjwt\.sign\([^,\n]{1,120},\s*["'](?:secret|changeme|default|dev|test|password|supersecret|mysecret)["']""",
+            re.I,
+        ),
+        "remediation": "Load high-entropy (>=256-bit) signing keys from a secret manager/KMS and fail closed at startup if the env var is unset (§4.4, §3.2).",
+    },
+    {
+        "id": "SEQ-K8S-002",
+        "title": "Dangerous Kubernetes Host Namespace, Privilege Escalation, or Added Linux Capability",
+        "severity": "P1",
+        "cwe": "CWE-250",
+        "module": "8.6",
+        "controls": "SOC2:CC6.6 | ISO27001:A.5.23",
+        "globs": ["*.yml", "*.yaml"],
+        "redact": False,
+        "regex": re.compile(
+            r"^\s*(?:hostNetwork|hostIPC|allowPrivilegeEscalation)\s*:\s*true\b"
+            r"|^\s*-\s*[\"']?(?:SYS_ADMIN|NET_ADMIN|SYS_PTRACE|ALL)[\"']?\s*$"
+        ),
+        "remediation": "Disable `hostNetwork`/`hostIPC`, set `allowPrivilegeEscalation: false`, and drop `ALL` capabilities without adding `SYS_ADMIN`/`NET_ADMIN`/`SYS_PTRACE` (§8.6).",
+    },
+    {
+        "id": "SEQ-NEXT-001",
+        "title": "Next.js dangerouslyAllowSVG Enabled Without Image Content-Security-Policy",
+        "severity": "P1",
+        "cwe": "CWE-79",
+        "module": "7.4",
+        "controls": "SOC2:CC6.6 | ISO27001:A.8.28",
+        "globs": ["next.config.*"],
+        "redact": False,
+        "regex": re.compile(r"\bdangerouslyAllowSVG\s*:\s*true\b"),
+        "remediation": "Keep `dangerouslyAllowSVG: false` or pair it with a strict `contentSecurityPolicy: \"default-src 'self'; script-src 'none'; sandbox;\"` and `contentDispositionType: 'attachment'` (§7.4).",
     },
 ]
 
@@ -3133,6 +3200,46 @@ def _auth_csrf_match_is_safe(rel_posix: str, lines: list[str], idx0: int, rule_r
     return True
 
 
+def _k8s_cap_match_is_safe(lines: list[str], idx0: int) -> bool:
+    """Distinguish Kubernetes `capabilities.drop: [ALL]` (safe) from `capabilities.add: [SYS_ADMIN|ALL]` (unsafe)."""
+    raw = lines[idx0]
+    stripped = raw.strip()
+    if stripped.startswith("#"):
+        return True
+    if not stripped.startswith("-"):
+        return False
+    item_indent = len(raw) - len(raw.lstrip())
+    is_all = bool(re.match(r'^-\s*["\']?ALL["\']?\s*$', stripped))
+    for back in range(idx0 - 1, max(-1, idx0 - 12), -1):
+        prev = lines[back]
+        p_strip = prev.split("#", 1)[0].strip()
+        if not p_strip:
+            continue
+        p_indent = len(prev) - len(prev.lstrip())
+        if p_indent < item_indent or (p_indent == item_indent and not p_strip.startswith("-")):
+            if re.match(r"^drop\s*:", p_strip):
+                return True
+            if re.match(r"^add\s*:", p_strip):
+                return False
+            # Any other YAML key: `- ALL` outside `add:` is benign; named dangerous caps under unknown key still warn only if under capabilities
+            return is_all
+    return is_all
+
+
+def _next_svg_match_is_safe(lines: list[str], idx0: int, rule_rx: re.Pattern[str], file_cache: dict[str, Any]) -> bool:
+    """Suppress SEQ-NEXT-001 on comments or when Next.js configures an explicit `contentSecurityPolicy`."""
+    raw = lines[idx0]
+    if raw.lstrip().startswith(("//", "/*", "*")):
+        return True
+    if not rule_rx.search(_strip_c_style_line_comment(raw)):
+        return True
+    stripped_doc = file_cache.get("c_stripped_doc")
+    if stripped_doc is None:
+        stripped_doc = _strip_c_style_comments_text("\n".join(lines))
+        file_cache["c_stripped_doc"] = stripped_doc
+    return bool(re.search(r"""\bcontentSecurityPolicy\s*:\s*["'`][^"'`]+["'`]""", stripped_doc))
+
+
 def _rule_match_is_safe_context(
     rule_id: str,
     rule_rx: re.Pattern[str],
@@ -3153,6 +3260,17 @@ def _rule_match_is_safe_context(
             return True
         if not rule_rx.search(_strip_c_style_line_comment(raw_line)):
             return True
+    if rule_id in ("SEQ-TLS-001", "SEQ-AUTH-002"):
+        raw_line = lines[idx0]
+        if raw_line.lstrip().startswith(("#", "//", "/*", "*")):
+            return True
+        code_line = _strip_c_style_line_comment(raw_line, allow_hash=rel_posix.endswith((".py", ".rb", ".yml", ".yaml")))
+        if not rule_rx.search(code_line):
+            return True
+    if rule_id == "SEQ-K8S-002":
+        return _k8s_cap_match_is_safe(lines, idx0)
+    if rule_id == "SEQ-NEXT-001":
+        return _next_svg_match_is_safe(lines, idx0, rule_rx, file_cache)
     return False
 
 
@@ -3653,6 +3771,7 @@ def build_bundle(
     scan_result: dict[str, Any] | None = None,
     repo_context: dict[str, Any] | None = None,
     framework_defaults_md: str | None = None,
+    advise_md: str | None = None,
 ) -> str:
     """Assemble a custom repo- or PR-tailored playbook containing ONLY matched modules + verification gates."""
     selected_sec = profile["all_modules"] if include_all_passes else profile["pass1_modules"]
@@ -3677,6 +3796,9 @@ def build_bundle(
 
     if scan_result is not None:
         chunks.append(format_scan_markdown(scan_result))
+
+    if advise_md and advise_md.strip():
+        chunks.append(advise_md.strip())
 
     if repo_context is not None:
         ctx_md = format_security_context_markdown(repo_context)
@@ -3724,16 +3846,236 @@ def _require_repo(path_str: str) -> Path:
     return p
 
 
+PROJECT_CONFIG_FILE = ".sequrity.toml"
+MAX_PROJECT_CONFIG_BYTES = 32_768
+VALID_BUDGETS = ("small", "medium", "large")
+_CONFIG_PROJECT_KEYS = frozenset({"org_tier", "jurisdictions", "include_modules", "frameworks", "budget"})
+_CONFIG_SCAN_KEYS = frozenset({"fail_on", "exclude_tests", "ignore_rules"})
+
+
+def _parse_simple_toml(text: str) -> dict[str, Any]:
+    """Minimal stdlib-only TOML parser fallback for Python 3.10 ([table], strings, bools, string arrays)."""
+    data: dict[str, Any] = {}
+    section: dict[str, Any] = data
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        code = _strip_c_style_line_comment(raw, allow_hash=True).strip()
+        if not code:
+            continue
+        if code.startswith("[") and code.endswith("]"):
+            sec_name = code[1:-1].strip()
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", sec_name):
+                raise ValueError(f"line {lineno}: invalid section header {code!r}")
+            section = data.setdefault(sec_name, {})
+            continue
+        if "=" not in code:
+            raise ValueError(f"line {lineno}: expected key = value")
+        key, val_s = code.split("=", 1)
+        key = key.strip()
+        val_s = val_s.strip()
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", key):
+            raise ValueError(f"line {lineno}: invalid key {key!r}")
+        if val_s in ("true", "false"):
+            section[key] = val_s == "true"
+        elif (val_s.startswith('"') and val_s.endswith('"')) or (val_s.startswith("'") and val_s.endswith("'")):
+            section[key] = val_s[1:-1]
+        elif val_s.startswith("[") and val_s.endswith("]"):
+            inner = val_s[1:-1].strip()
+            if not inner:
+                section[key] = []
+            else:
+                items: list[str] = []
+                for tok in inner.split(","):
+                    t = tok.strip()
+                    if not t:
+                        continue
+                    if (t.startswith('"') and t.endswith('"')) or (t.startswith("'") and t.endswith("'")):
+                        items.append(t[1:-1])
+                    else:
+                        raise ValueError(f"line {lineno}: expected string array item, got {t!r}")
+                section[key] = items
+        else:
+            raise ValueError(f"line {lineno}: unsupported TOML value {val_s!r}")
+    return data
+
+
+def _loads_toml(text: str) -> dict[str, Any]:
+    if _tomllib is not None:
+        return dict(_tomllib.loads(text))
+    return _parse_simple_toml(text)
+
+
+def load_project_config(
+    repo_path: Path,
+    *,
+    pr_mode: bool = False,
+    git_base_ref: str | None = None,
+) -> dict[str, Any]:
+    """Load optional `.sequrity.toml` safely (strictly from git base ref in pr_mode to prevent PR tampering)."""
+    root = repo_path.resolve()
+    result: dict[str, Any] = {
+        "found": False,
+        "source": None,
+        "project": {},
+        "scan": {},
+        "warnings": [],
+        "errors": [],
+    }
+    raw_text: str | None = None
+    wt_path = root / PROJECT_CONFIG_FILE
+    wt_exists = wt_path.exists() or wt_path.is_symlink()
+
+    if pr_mode:
+        if git_base_ref and git_base_ref != "--staged":
+            base_text = _git_show_file(root, git_base_ref, PROJECT_CONFIG_FILE, max_bytes=MAX_PROJECT_CONFIG_BYTES)
+            if base_text is not None:
+                raw_text = base_text
+                result["source"] = f"git:{git_base_ref}"
+                if wt_path.is_file() and not wt_path.is_symlink():
+                    wt_body = _read_safe_text_limited(wt_path, MAX_PROJECT_CONFIG_BYTES)
+                    if wt_body is not None and wt_body != base_text:
+                        result["warnings"].append(
+                            f"{PROJECT_CONFIG_FILE} modified on PR head; using base ref ({git_base_ref}) copy to prevent policy weakening."
+                        )
+            elif wt_exists:
+                result["warnings"].append(
+                    f"{PROJECT_CONFIG_FILE} exists only on PR head; ignored in PR mode to prevent policy tampering."
+                )
+        elif wt_exists:
+            result["warnings"].append(
+                f"{PROJECT_CONFIG_FILE} ignored in PR mode without a resolved base ref."
+            )
+    else:
+        if wt_path.is_symlink():
+            result["errors"].append(f"{PROJECT_CONFIG_FILE} must not be a symlink")
+            return result
+        if wt_path.is_file():
+            raw_text = _read_safe_text_limited(wt_path, MAX_PROJECT_CONFIG_BYTES)
+            if raw_text is None:
+                result["errors"].append(f"{PROJECT_CONFIG_FILE} could not be read safely (binary or exceeds {MAX_PROJECT_CONFIG_BYTES}B)")
+                return result
+            result["source"] = "working-tree"
+
+    if raw_text is None:
+        return result
+
+    result["found"] = True
+    try:
+        doc = _loads_toml(raw_text)
+    except Exception as exc:
+        result["errors"].append(f"invalid {PROJECT_CONFIG_FILE} TOML syntax: {exc}")
+        return result
+
+    unknown_sections = sorted(k for k in doc if k not in ("project", "scan"))
+    if unknown_sections:
+        result["warnings"].append(f"{PROJECT_CONFIG_FILE}: unknown section(s): {', '.join(unknown_sections)}")
+
+    proj_raw = doc.get("project")
+    if isinstance(proj_raw, dict):
+        unknown_pk = sorted(k for k in proj_raw if k not in _CONFIG_PROJECT_KEYS)
+        if unknown_pk:
+            result["warnings"].append(f"{PROJECT_CONFIG_FILE} [project]: unknown key(s): {', '.join(unknown_pk)}")
+        tier = proj_raw.get("org_tier")
+        if tier is not None:
+            if tier in ORG_TIER_BASELINES:
+                result["project"]["org_tier"] = tier
+            else:
+                result["errors"].append(f"{PROJECT_CONFIG_FILE} [project].org_tier invalid: {tier!r}")
+        budget = proj_raw.get("budget")
+        if budget is not None:
+            if budget in VALID_BUDGETS:
+                result["project"]["budget"] = budget
+            else:
+                result["errors"].append(f"{PROJECT_CONFIG_FILE} [project].budget invalid: {budget!r} (expected small|medium|large)")
+        for list_key in ("jurisdictions", "include_modules", "frameworks"):
+            val = proj_raw.get(list_key)
+            if val is not None:
+                if isinstance(val, list) and all(isinstance(x, str) for x in val):
+                    result["project"][list_key] = [x.strip() for x in val if x.strip()]
+                else:
+                    result["errors"].append(f"{PROJECT_CONFIG_FILE} [project].{list_key} must be a list of strings")
+    elif proj_raw is not None:
+        result["errors"].append(f"{PROJECT_CONFIG_FILE}: [project] must be a table")
+
+    scan_raw = doc.get("scan")
+    if isinstance(scan_raw, dict):
+        unknown_sk = sorted(k for k in scan_raw if k not in _CONFIG_SCAN_KEYS)
+        if unknown_sk:
+            result["warnings"].append(f"{PROJECT_CONFIG_FILE} [scan]: unknown key(s): {', '.join(unknown_sk)}")
+        fo = scan_raw.get("fail_on")
+        if fo is not None:
+            if isinstance(fo, str) and fo.strip().lower() in {"p0", "p1", "p2", "p3", "none"}:
+                tok = fo.strip().lower()
+                result["scan"]["fail_on"] = "none" if tok == "none" else tok.upper()
+            else:
+                result["errors"].append(f"{PROJECT_CONFIG_FILE} [scan].fail_on invalid: {fo!r}")
+        et = scan_raw.get("exclude_tests")
+        if et is not None:
+            if isinstance(et, bool):
+                result["scan"]["exclude_tests"] = et
+            else:
+                result["errors"].append(f"{PROJECT_CONFIG_FILE} [scan].exclude_tests must be boolean")
+        ir = scan_raw.get("ignore_rules")
+        if ir is not None:
+            if isinstance(ir, list) and all(isinstance(x, str) for x in ir):
+                result["scan"]["ignore_rules"] = [x.strip().upper() for x in ir if x.strip()]
+            else:
+                result["errors"].append(f"{PROJECT_CONFIG_FILE} [scan].ignore_rules must be a list of rule ID strings")
+    elif scan_raw is not None:
+        result["errors"].append(f"{PROJECT_CONFIG_FILE}: [scan] must be a table")
+
+    return result
+
+
+def _starter_project_config(org_tier: str, jurisdictions: list[str]) -> str:
+    jur_toml = ", ".join(f'"{j.upper()}"' for j in jurisdictions)
+    return (
+        "# sequrity project defaults (explicit CLI flags always take precedence)\n"
+        "# In PR / --changed-only mode, sequrity reads this file strictly from the git base ref.\n\n"
+        "[project]\n"
+        f'org_tier = "{org_tier}"          # startup | enterprise | regulated\n'
+        f"jurisdictions = [{jur_toml}]     # e.g. [\"EU\", \"US-CA\", \"IN\"]\n"
+        "include_modules = []             # extra §X.Y modules to always route\n"
+        "frameworks = []                  # extra 9X.Y GRC frameworks to always route\n"
+        'budget = "medium"                # small (<=24K tok) | medium | large\n\n'
+        "[scan]\n"
+        'fail_on = "P1"                   # P0 | P1 | P2 | P3 | none\n'
+        "exclude_tests = false\n"
+        "ignore_rules = []                # e.g. [\"SEQ-CI-004\"]\n"
+    )
+
+
+def _resolve_routing_from_config(
+    args: argparse.Namespace,
+    cfg: dict[str, Any],
+) -> tuple[str, list[str], list[str], list[str]]:
+    proj = cfg.get("project", {})
+    org_tier = getattr(args, "org_tier", None) or proj.get("org_tier") or "startup"
+    jur = _parse_csv_arg(getattr(args, "jurisdictions", None))
+    if not jur and proj.get("jurisdictions"):
+        jur = list(proj["jurisdictions"])
+    inc = _parse_csv_arg(getattr(args, "include_modules", None))
+    if proj.get("include_modules"):
+        inc = _dedupe_paths(list(proj["include_modules"]) + inc)
+    fw = _parse_csv_arg(getattr(args, "frameworks", None))
+    if proj.get("frameworks"):
+        fw = _dedupe_paths(list(proj["frameworks"]) + fw)
+    return org_tier, jur, inc, fw
+
+
 def cmd_profile(args: argparse.Namespace) -> int:
     playbook = _require_playbook(args.playbook)
     repo = _require_repo(args.repo)
+    cfg = load_project_config(repo)
+    for w in cfg["warnings"] + cfg["errors"]:
+        print(f"WARNING: {w}", file=sys.stderr)
+    org_tier, jurisdictions, extra_mods, extra_fws = _resolve_routing_from_config(args, cfg)
     parts, modules = parse_playbook_sections(playbook)
     profile = scan_repo(
         repo,
-        org_tier=args.org_tier,
-        jurisdictions=_parse_csv_arg(args.jurisdictions),
-        extra_modules=_parse_csv_arg(args.include_modules),
-        extra_frameworks=_parse_csv_arg(args.frameworks),
+        org_tier=org_tier,
+        jurisdictions=jurisdictions,
+        extra_modules=extra_mods,
+        extra_frameworks=extra_fws,
     )
     org_ctx_arg = getattr(args, "org_context", None)
     repo_context = None
@@ -3771,17 +4113,20 @@ def cmd_profile(args: argparse.Namespace) -> int:
 def cmd_bundle(args: argparse.Namespace) -> int:
     playbook = _require_playbook(args.playbook)
     repo = _require_repo(args.repo)
+    cfg = load_project_config(repo)
+    for w in cfg["warnings"] + cfg["errors"]:
+        print(f"WARNING: {w}", file=sys.stderr)
+    org_tier, jurisdictions, extra_mods, extra_fws = _resolve_routing_from_config(args, cfg)
     parts, modules = parse_playbook_sections(playbook)
     scan_res = run_static_scan(repo) if args.include_scan else None
-    extra_mods = _parse_csv_arg(args.include_modules)
     if scan_res:
-        extra_mods.extend(f["module"] for f in scan_res["findings"])
+        extra_mods = _dedupe_paths(extra_mods + [f["module"] for f in scan_res["findings"]])
     profile = scan_repo(
         repo,
-        org_tier=args.org_tier,
-        jurisdictions=_parse_csv_arg(args.jurisdictions),
+        org_tier=org_tier,
+        jurisdictions=jurisdictions,
         extra_modules=extra_mods,
-        extra_frameworks=_parse_csv_arg(args.frameworks),
+        extra_frameworks=extra_fws,
     )
     try:
         repo_context = load_repo_security_context(
@@ -3831,6 +4176,10 @@ def cmd_pr_bundle(args: argparse.Namespace) -> int:
         preset_detail = scope.inconclusive_detail
         base_ref_for_context = "HEAD" if args.staged else scope.base_used
 
+    cfg = load_project_config(repo, pr_mode=True, git_base_ref=base_ref_for_context)
+    for w in cfg["warnings"] + cfg["errors"]:
+        print(f"WARNING: {w}", file=sys.stderr)
+    org_tier, jurisdictions, extra_mods, extra_fws = _resolve_routing_from_config(args, cfg)
     scan_res = None
     if args.include_scan:
         scan_res = run_static_scan(repo, only_files=changed_files)
@@ -3840,17 +4189,16 @@ def cmd_pr_bundle(args: argparse.Namespace) -> int:
         scan_res["outcome"] = outcome
         scan_res["outcome_detail"] = detail
         scan_res["self_diff"] = self_diff
-    extra_mods = _parse_csv_arg(args.include_modules)
     if scan_res:
-        extra_mods.extend(f["module"] for f in scan_res["findings"])
+        extra_mods = _dedupe_paths(extra_mods + [f["module"] for f in scan_res["findings"]])
 
     profile = scan_repo(
         repo,
-        org_tier=args.org_tier,
+        org_tier=org_tier,
         only_files=changed_files,
-        jurisdictions=_parse_csv_arg(args.jurisdictions),
+        jurisdictions=jurisdictions,
         extra_modules=extra_mods,
-        extra_frameworks=_parse_csv_arg(args.frameworks),
+        extra_frameworks=extra_fws,
         include_tier_baseline=False,
     )
     try:
@@ -3928,10 +4276,11 @@ def _attach_scan_outcome(
 
 def cmd_scan(args: argparse.Namespace) -> int:
     repo = _require_repo(args.repo)
-    fail_on = normalize_fail_on(args.fail_on)
     only_files: list[str] | None = None
     self_diff = False
     preset_detail = ""
+    pr_mode = bool(args.changed_only or args.staged)
+    base_ref_for_cfg: str | None = args.base
     if args.files:
         only_files = args.files
     elif args.changed_only or args.staged:
@@ -3943,12 +4292,22 @@ def cmd_scan(args: argparse.Namespace) -> int:
         only_files = scope.files
         self_diff = scope.self_diff
         preset_detail = scope.inconclusive_detail
+        base_ref_for_cfg = "HEAD" if args.staged else scope.base_used
+
+    cfg = load_project_config(repo, pr_mode=pr_mode, git_base_ref=base_ref_for_cfg)
+    for w in cfg["warnings"] + cfg["errors"]:
+        print(f"WARNING: {w}", file=sys.stderr)
+    cfg_scan = cfg.get("scan", {})
+    fail_on = normalize_fail_on(args.fail_on if args.fail_on is not None else cfg_scan.get("fail_on"))
+    exclude_tests = args.exclude_tests if args.exclude_tests is not None else bool(cfg_scan.get("exclude_tests", False))
+    cli_ignore = set(_parse_csv_arg(args.ignore_rules))
+    cfg_ignore = set(cfg_scan.get("ignore_rules", [])) if not args.only_rules else set()
 
     result = run_static_scan(
         repo,
         only_files=only_files,
-        exclude_tests=args.exclude_tests,
-        ignore_rules=set(_parse_csv_arg(args.ignore_rules)),
+        exclude_tests=exclude_tests,
+        ignore_rules=cli_ignore | cfg_ignore,
         only_rules=set(_parse_csv_arg(args.only_rules)),
     )
     outcome, detail = _attach_scan_outcome(
@@ -4166,6 +4525,14 @@ def cmd_init(args: argparse.Namespace) -> int:
         if getattr(args, "with_org_context", False):
             st = _write_repo_file_safely(repo, ORG_CONTEXT_PATH, _starter_org_context(profile), force=args.force)
             extra_lines.append(f"# {ORG_CONTEXT_PATH}: {st}")
+        if getattr(args, "with_config", False):
+            st = _write_repo_file_safely(
+                repo,
+                PROJECT_CONFIG_FILE,
+                _starter_project_config(args.org_tier, _parse_csv_arg(args.jurisdictions)),
+                force=args.force,
+            )
+            extra_lines.append(f"# {PROJECT_CONFIG_FILE}: {st}")
         if getattr(args, "update_ignores", False):
             _, gi_status = _append_ignore_entries(
                 repo,
@@ -4231,10 +4598,9 @@ def cmd_init(args: argparse.Namespace) -> int:
         "```\n\n"
         "## 3) Next Step — Harden This Repo Now (100% LLM-Agnostic)\n"
         "```bash\n"
-        "sequrity doctor .\n"
-        "sequrity bundle . --include-scan -o sequrity-bundle.md\n"
-        "# Or for a PR diff gate (~90% smaller context):\n"
-        "sequrity pr-bundle . --include-scan -o pr-sequrity-bundle.md\n"
+        "sequrity harden .             # 1-command workspace prep + recon + leads + budget-tuned bundle\n"
+        "# Or for a surgical PR diff gate (~90% smaller context):\n"
+        "sequrity harden . --pr\n"
         "```\n"
         "> Paste into any LLM: \"Read `sequrity-bundle.md` (or `sequrity.md` Part 0) and execute the active Prompt on this repository.\"\n"
     )
@@ -4245,17 +4611,38 @@ def cmd_init(args: argparse.Namespace) -> int:
 def doctor_repo(
     repo_path: Path,
     *,
-    org_tier: str = "startup",
+    org_tier: str | None = None,
     jurisdictions: list[str] | None = None,
 ) -> dict[str, Any]:
     """Run a fast, read-only UX and security-readiness health check on a repository."""
     root = repo_path.resolve()
-    profile = scan_repo(root, org_tier=org_tier, jurisdictions=jurisdictions)
-    scan_res = run_static_scan(root)
+    cfg = load_project_config(root)
+    eff_tier = org_tier or cfg["project"].get("org_tier") or "startup"
+    eff_jur = jurisdictions if jurisdictions is not None else (cfg["project"].get("jurisdictions") or None)
+    profile = scan_repo(
+        root,
+        org_tier=eff_tier,
+        jurisdictions=eff_jur,
+        extra_modules=cfg["project"].get("include_modules") or None,
+        extra_frameworks=cfg["project"].get("frameworks") or None,
+    )
+    scan_res = run_static_scan(
+        root,
+        exclude_tests=bool(cfg["scan"].get("exclude_tests", False)),
+        ignore_rules=set(cfg["scan"].get("ignore_rules", [])),
+    )
     offline_exec = _check_offline_execution(root)
 
     checks: list[dict[str, Any]] = []
     next_steps: list[str] = []
+
+    # 0. Optional .sequrity.toml project config validation
+    if cfg["found"] or cfg["errors"]:
+        if cfg["errors"] or cfg["warnings"]:
+            issues = "; ".join(cfg["errors"] + cfg["warnings"])
+            checks.append({"id": "project_config", "status": "warn", "detail": f"`{PROJECT_CONFIG_FILE}` issue(s): {issues}"})
+        else:
+            checks.append({"id": "project_config", "status": "ok", "detail": f"`{PROJECT_CONFIG_FILE}` valid (`org_tier={eff_tier}`)."})
 
     # 1. Playbook availability
     local_pb = next(
@@ -4386,7 +4773,7 @@ def doctor_repo(
         })
         next_steps.append("sequrity scan . --format text")
 
-    next_steps.append("sequrity bundle . --include-scan -o sequrity-bundle.md")
+    next_steps.append("sequrity harden .")
 
     warn_count = sum(1 for c in checks if c["status"] == "warn")
     ok_count = sum(1 for c in checks if c["status"] == "ok")
@@ -4395,7 +4782,7 @@ def doctor_repo(
     return {
         "target_name": root.name,
         "repo": str(root),
-        "org_tier": org_tier,
+        "org_tier": eff_tier,
         "files_scanned": scan_res["files_scanned"],
         "detected_signals": sorted(profile["signals"].keys()),
         "matched_frameworks": profile["matched_frameworks"],
@@ -4432,10 +4819,11 @@ def format_doctor_text(report: dict[str, Any]) -> str:
 
 def cmd_doctor(args: argparse.Namespace) -> int:
     repo = _require_repo(args.repo)
+    jur = _parse_csv_arg(args.jurisdictions) if args.jurisdictions else None
     report = doctor_repo(
         repo,
         org_tier=args.org_tier,
-        jurisdictions=_parse_csv_arg(args.jurisdictions),
+        jurisdictions=jur,
     )
     if args.json:
         print(json.dumps(report, indent=2))
@@ -4443,6 +4831,352 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         sys.stdout.write(format_doctor_text(report))
     if args.strict and (report["summary"]["warn"] > 0 or report["static_findings"]["by_severity"]["P0"] > 0 or report["static_findings"]["by_severity"]["P1"] > 0):
         return EXIT_FINDING
+    return EXIT_PASS
+
+
+def format_advise_brief_markdown(report: dict[str, Any]) -> str:
+    """Compact Markdown reconnaissance brief embedded by `sequrity harden` for immediate LLM context."""
+    exec_info = report["offline_execution"]
+    exec_label = "available" if exec_info["possible"] is True else ("unavailable" if exec_info["possible"] is False else "unknown")
+    routes = report["route_signals"]
+    state = report["state_signals"]
+    hist = report["history_seeds"]
+    invs = report["stated_invariants"]
+    lines = [
+        "## Phase-0 Audit Reconnaissance (`sequrity advise` Brief)",
+        "",
+        f"- **Offline execution:** `{exec_label}`"
+        + (f" ({'; '.join(exec_info['notes'][:2])})" if exec_info["notes"] else ""),
+        f"- **Surface & routes:** `{routes['code_routes']}` code route(s), `{routes['config_routes']}` proxy/router config route(s); "
+        f"`{state['state_hits']}` state hit(s) across `{state['state_files']}` file(s), `{state['trust_hits']}` trust-boundary signal(s).",
+    ]
+    if report["parser_dependencies"]:
+        p_preview = ", ".join(f"`{d['package']}` ({d['kind']})" for d in report["parser_dependencies"][:6])
+        lines.append(f"- **Untrusted-input parsers ({len(report['parser_dependencies'])}):** {p_preview}")
+    if report["security_dependencies"]:
+        s_preview = ", ".join(
+            f"`{d['package']}@{d['version']}`" if d["version"] else f"`{d['package']}`"
+            for d in report["security_dependencies"][:6]
+        )
+        lines.append(f"- **Security/auth dependencies ({len(report['security_dependencies'])}):** {s_preview}")
+    if hist["seeds"]:
+        seed_preview = ", ".join(f"`{s['commit'][:8]}` ({s['subject'][:50]})" for s in hist["seeds"][:3])
+        lines.append(f"- **Git-history security-fix seeds ({len(hist['seeds'])}):** {seed_preview}")
+    if invs["count"] > 0:
+        lines.append(f"- **Stated security invariants in docs:** `{invs['count']}` candidate statement(s) — verify code enforces each.")
+    if report["recommended_lenses"]:
+        lenses = ", ".join(f"`{l['lens']}`" for l in report["recommended_lenses"][:6])
+        lines.append(f"- **Priority audit lenses:** {lenses}")
+    for w in report["warnings"][:3]:
+        lines.append(f"- **Warning:** {w}")
+    return "\n".join(lines)
+
+
+def _apply_budget_to_profile(
+    profile: dict[str, Any],
+    parts: dict[str, str],
+    modules: dict[str, str],
+    budget: str,
+    *,
+    pr_mode: bool,
+    scan_result: dict[str, Any] | None,
+    repo_context: dict[str, Any] | None,
+    framework_defaults_md: str | None,
+    advise_md: str | None,
+) -> tuple[str, list[str]]:
+    """Build a token-budget-tuned bundle (`small` <= ~24K tok, `medium` = matched + micro-core, `large` = full core)."""
+    if budget == "large":
+        bundle = build_bundle(
+            profile,
+            parts,
+            modules,
+            include_all_passes=True,
+            lite_core=False,
+            prompt_letter="B" if pr_mode else "A",
+            pr_mode=pr_mode,
+            scan_result=scan_result,
+            repo_context=repo_context,
+            framework_defaults_md=framework_defaults_md,
+            advise_md=advise_md,
+        )
+        return bundle, list(profile["all_modules"])
+
+    if budget == "medium":
+        bundle = build_bundle(
+            profile,
+            parts,
+            modules,
+            include_all_passes=True,
+            lite_core=True,
+            prompt_letter="B" if pr_mode else "A",
+            pr_mode=pr_mode,
+            scan_result=scan_result,
+            repo_context=repo_context,
+            framework_defaults_md=framework_defaults_md,
+            advise_md=advise_md,
+        )
+        return bundle, list(profile["all_modules"])
+
+    # small budget: start with Pass-1 (<=8 highest-tier modules) and trim lowest-priority modules if > 96 KB (~24K tok)
+    max_bytes = 96 * 1024
+    trimmed_profile = {**profile, "pass1_modules": list(profile["pass1_modules"]), "compliance_candidates": list(profile["compliance_candidates"][:3])}
+    bundle = build_bundle(
+        trimmed_profile,
+        parts,
+        modules,
+        include_all_passes=False,
+        lite_core=True,
+        prompt_letter="B" if pr_mode else "A",
+        pr_mode=pr_mode,
+        scan_result=scan_result,
+        repo_context=repo_context,
+        framework_defaults_md=framework_defaults_md,
+        advise_md=advise_md,
+    )
+    while len(bundle.encode("utf-8")) > max_bytes and len(trimmed_profile["pass1_modules"]) > 2:
+        trimmed_profile["pass1_modules"].pop()
+        bundle = build_bundle(
+            trimmed_profile,
+            parts,
+            modules,
+            include_all_passes=False,
+            lite_core=True,
+            prompt_letter="B" if pr_mode else "A",
+            pr_mode=pr_mode,
+            scan_result=scan_result,
+            repo_context=repo_context,
+            framework_defaults_md=framework_defaults_md,
+            advise_md=advise_md,
+        )
+    return bundle, list(trimmed_profile["pass1_modules"])
+
+
+def format_harden_text(report: dict[str, Any]) -> str:
+    s = report["static_findings"]
+    by = s["by_severity"]
+    mode_s = "pr-diff" if report["pr_mode"] else "full-repo"
+    lines = [
+        f"sequrity harden: {report['target_name']} (mode={mode_s}, budget={report['budget']}, org_tier={report['org_tier']})",
+        f"  Stack signals: {', '.join(report['detected_signals']) or 'baseline'}"
+        + (f" | Defaults: {', '.join(report['matched_frameworks'])}" if report["matched_frameworks"] else ""),
+        f"  Static pre-scan: {s['total']} lead(s) (P0={by['P0']}, P1={by['P1']}, P2={by['P2']}) across {s['files_scanned']} file(s)",
+        f"  Routed modules ({len(report['selected_modules'])}): {', '.join(report['selected_modules'][:10])}"
+        + (" ..." if len(report["selected_modules"]) > 10 else ""),
+    ]
+    if report["workspace_actions"]:
+        lines.append(f"  Workspace prep: {'; '.join(report['workspace_actions'])}")
+    verb = "Dry-run bundle preview" if report["dry_run"] else "Bundle written"
+    lines.append(
+        f"  {verb}: {report['bundle_path']} — {report['bundle_kb']:.1f} KB "
+        f"(~{report['bundle_tokens']:,} tok, -{report['context_reduction_pct']:.1f}% vs full sequrity.md)"
+    )
+    if report["warnings"]:
+        lines.append("")
+        lines.append("Warnings:")
+        for w in report["warnings"]:
+            lines.append(f"  - {w}")
+    lines.extend([
+        "",
+        "Next Step 1 — Paste into ANY LLM (IDE agent, CLI agent, or web chat):",
+        f"  \"{report['llm_prompt']}\"",
+        "",
+        "Next Step 2 — Verify mechanically after applying fixes:",
+        "  $ sequrity validate-findings .security-ledger.json --repo .",
+        "  $ sequrity scan . --fail-on P1",
+    ])
+    return "\n".join(lines) + "\n"
+
+
+def cmd_harden(args: argparse.Namespace) -> int:
+    playbook = _require_playbook(args.playbook)
+    repo = _require_repo(args.repo).resolve()
+    parts, modules = parse_playbook_sections(playbook)
+
+    pr_mode = bool(args.pr)
+    changed_files: list[str] | None = None
+    self_diff = False
+    preset_detail = ""
+    base_ref: str | None = args.base
+    warnings: list[str] = []
+
+    if pr_mode:
+        if args.files:
+            changed_files = args.files
+        else:
+            scope = resolve_git_changed_files(
+                repo, args.base, args.head, args.staged, include_untracked=args.include_untracked,
+            )
+            if scope.warning:
+                warnings.append(scope.warning.splitlines()[0])
+            changed_files = scope.files
+            self_diff = scope.self_diff
+            preset_detail = scope.inconclusive_detail
+            base_ref = "HEAD" if args.staged else scope.base_used
+
+    cfg = load_project_config(repo, pr_mode=pr_mode, git_base_ref=base_ref)
+    warnings.extend(cfg["warnings"] + cfg["errors"])
+    org_tier, jurisdictions, extra_mods, extra_fws = _resolve_routing_from_config(args, cfg)
+    budget = args.budget or cfg["project"].get("budget") or "medium"
+    cfg_scan = cfg.get("scan", {})
+
+    scan_res = run_static_scan(
+        repo,
+        only_files=changed_files,
+        exclude_tests=bool(cfg_scan.get("exclude_tests", False)),
+        ignore_rules=set(cfg_scan.get("ignore_rules", [])),
+    )
+    if pr_mode:
+        outcome, detail = classify_scan_outcome(
+            scan_res, self_diff=self_diff, fail_on=None, preset_detail=preset_detail,
+        )
+        scan_res["outcome"] = outcome
+        scan_res["outcome_detail"] = detail
+        scan_res["self_diff"] = self_diff
+
+    extra_mods = _dedupe_paths(extra_mods + [f["module"] for f in scan_res["findings"]])
+    profile = scan_repo(
+        repo,
+        org_tier=org_tier,
+        only_files=changed_files,
+        jurisdictions=jurisdictions,
+        extra_modules=extra_mods,
+        extra_frameworks=extra_fws,
+        include_tier_baseline=not pr_mode,
+    )
+
+    try:
+        repo_context = load_repo_security_context(
+            repo,
+            pr_mode=pr_mode,
+            git_base_ref=base_ref,
+            changed_files=changed_files,
+            org_context_path=getattr(args, "org_context", None),
+        )
+        advise_report = advise_repo(
+            repo,
+            request="change" if pr_mode else "audit",
+            org_tier=org_tier,
+            jurisdictions=jurisdictions,
+            org_context_path=getattr(args, "org_context", None),
+        )
+    except _SafeInputError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+
+    if repo_context.get("org_context"):
+        profile["org_context_path"] = repo_context["org_context"]["path"]
+    fw_info = detect_framework_defaults(
+        repo,
+        only_files=changed_files,
+        ignore_patterns=load_sequrityignore(repo),
+        target="PR change" if pr_mode else "repository",
+    )
+    advise_md = format_advise_brief_markdown(advise_report)
+
+    bundle_body, selected_mods = _apply_budget_to_profile(
+        profile,
+        parts,
+        modules,
+        budget,
+        pr_mode=pr_mode,
+        scan_result=scan_res,
+        repo_context=repo_context,
+        framework_defaults_md=fw_info["markdown"] or None,
+        advise_md=advise_md,
+    )
+    full_bytes = playbook.stat().st_size
+    b_bytes = len(bundle_body.encode("utf-8"))
+    pct = round((1.0 - b_bytes / full_bytes) * 100.0, 1)
+    header_card = format_profile_yaml(profile, full_bytes, b_bytes)
+    final_bundle = bundle_body.replace("\n\n---\n\n", f"\n\n{header_card}\n\n---\n\n", 1)
+
+    default_out = "pr-sequrity-bundle.md" if pr_mode else "sequrity-bundle.md"
+    out_path = Path(args.out) if args.out else (repo / default_out)
+    workspace_actions: list[str] = []
+
+    if not args.dry_run:
+        try:
+            _, gi_status = _append_ignore_entries(
+                repo,
+                ".gitignore",
+                "# sequrity audit runtime artifacts (never commit)",
+                _RECOMMENDED_GITIGNORE_ENTRIES,
+            )
+            workspace_actions.append(f".gitignore ({gi_status})")
+            has_docker = any(Path(m).name.startswith("Dockerfile") for m in profile.get("manifests", []))
+            if has_docker or (repo / ".dockerignore").is_file():
+                _, di_status = _append_ignore_entries(
+                    repo,
+                    ".dockerignore",
+                    "# Exclude sequrity playbooks & audit artifacts from images",
+                    ("sequrity*.md", ".security-ledger.json", ".security-snapshots/"),
+                )
+                workspace_actions.append(f".dockerignore ({di_status})")
+            if args.drop_in:
+                src_pb = _resolve_bundled_file("sequrity.md")
+                if src_pb is None:
+                    raise _SafeInputError("bundled sequrity.md not found for --drop-in")
+                st = _write_repo_file_safely(repo, "sequrity.md", src_pb.read_text(encoding="utf-8"), force=args.force)
+                workspace_actions.append(f"sequrity.md ({st})")
+            if args.with_threat_model:
+                st = _write_repo_file_safely(repo, "THREAT-MODEL.md", _starter_threat_model(profile), force=args.force)
+                workspace_actions.append(f"THREAT-MODEL.md ({st})")
+            if args.with_config:
+                st = _write_repo_file_safely(
+                    repo,
+                    PROJECT_CONFIG_FILE,
+                    _starter_project_config(org_tier, jurisdictions),
+                    force=args.force,
+                )
+                workspace_actions.append(f"{PROJECT_CONFIG_FILE} ({st})")
+            if out_path.is_symlink():
+                raise _SafeInputError(f"output path {str(out_path)!r} is a symlink; refusing to overwrite")
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(final_bundle, encoding="utf-8")
+        except _SafeInputError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+    else:
+        workspace_actions.append("dry-run (no files modified)")
+
+    try:
+        shown_bundle = out_path.resolve().relative_to(repo).as_posix()
+    except Exception:
+        shown_bundle = str(out_path)
+
+    llm_prompt = (
+        f"Read `{shown_bundle}` and run the active Prompt on this {'PR diff' if pr_mode else 'repository'}: "
+        "verify each lead via §2.3, fix root causes in Wave order, and lock regressions with tests."
+    )
+    report = {
+        "target_name": repo.name,
+        "repo": str(repo),
+        "pr_mode": pr_mode,
+        "budget": budget,
+        "org_tier": org_tier,
+        "dry_run": bool(args.dry_run),
+        "bundle_path": shown_bundle,
+        "bundle_bytes": b_bytes,
+        "bundle_kb": round(b_bytes / 1024.0, 1),
+        "bundle_tokens": b_bytes // 4,
+        "context_reduction_pct": pct,
+        "detected_signals": sorted(profile["signals"].keys()),
+        "matched_frameworks": profile["matched_frameworks"],
+        "selected_modules": selected_mods,
+        "compliance_candidates": profile["compliance_candidates"],
+        "static_findings": {
+            "files_scanned": scan_res["files_scanned"],
+            "total": scan_res["total_findings"],
+            "by_severity": scan_res["by_severity"],
+        },
+        "workspace_actions": workspace_actions,
+        "warnings": warnings,
+        "llm_prompt": llm_prompt,
+    }
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        sys.stdout.write(format_harden_text(report))
     return EXIT_PASS
 
 
@@ -5565,12 +6299,16 @@ def format_advise_text(report: dict[str, Any]) -> str:
 
 def cmd_advise(args: argparse.Namespace) -> int:
     repo = _require_repo(args.repo)
+    cfg = load_project_config(repo, pr_mode=(args.request == "change"))
+    for w in cfg["warnings"] + cfg["errors"]:
+        print(f"WARNING: {w}", file=sys.stderr)
+    org_tier, jurisdictions, _, _ = _resolve_routing_from_config(args, cfg)
     try:
         report = advise_repo(
             repo,
             request=args.request,
-            org_tier=args.org_tier,
-            jurisdictions=_parse_csv_arg(args.jurisdictions),
+            org_tier=org_tier,
+            jurisdictions=jurisdictions,
             org_context_path=getattr(args, "org_context", None),
         )
     except _SafeInputError as exc:
@@ -5584,7 +6322,7 @@ def cmd_advise(args: argparse.Namespace) -> int:
 
 
 def _add_routing_flags(sp: argparse.ArgumentParser) -> None:
-    sp.add_argument("--org-tier", choices=["startup", "enterprise", "regulated"], default="startup")
+    sp.add_argument("--org-tier", choices=["startup", "enterprise", "regulated"], default=None)
     sp.add_argument("--jurisdictions", help="Comma-separated geo codes (EU,UK,US-CA,US-FED,US-DOD,IN,BR,VN,SA,AE,AU,NZ)")
     sp.add_argument("--include-modules", help="Comma-separated extra §X.Y security module IDs (e.g., 7.14,8.3)")
     sp.add_argument("--frameworks", help="Comma-separated extra 9X.Y GRC framework IDs (e.g., 9B.1,9C.4)")
@@ -5599,6 +6337,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--playbook", default=str(DEFAULT_PLAYBOOK), help="Path to sequrity.md")
     sub = p.add_subparsers(dest="command", required=True, parser_class=SequrityArgumentParser)
+
+    sp_hd = sub.add_parser("harden", help="1-command repo/PR hardening workflow (ignores + recon + leads + budget-tuned bundle)")
+    sp_hd.add_argument("repo", nargs="?", default=".")
+    sp_hd.add_argument("--pr", action="store_true", help="Scope hardening to git-changed files (PR diff gate)")
+    sp_hd.add_argument("--base", help="Git base ref when --pr is set")
+    sp_hd.add_argument("--head", default="HEAD", help="Git head ref when --pr is set (default: HEAD)")
+    sp_hd.add_argument("--staged", action="store_true", help="Use staged git changes when --pr is set")
+    sp_hd.add_argument("--include-untracked", action=argparse.BooleanOptionalAction, default=False, help="With --pr, also include untracked files")
+    sp_hd.add_argument("--files", nargs="+", help="Explicit relative file paths when --pr is set")
+    sp_hd.add_argument("--budget", choices=list(VALID_BUDGETS), default=None, help="Context budget preset: small (<=24K tok), medium (default), or large")
+    sp_hd.add_argument("--out", "-o", help="Bundle output path (default: <repo>/sequrity-bundle.md or pr-sequrity-bundle.md)")
+    sp_hd.add_argument("--drop-in", action="store_true", help="Also copy full sequrity.md into repository root")
+    sp_hd.add_argument("--with-threat-model", action="store_true", help="Also scaffold starter THREAT-MODEL.md")
+    sp_hd.add_argument("--with-config", action="store_true", help="Also scaffold starter .sequrity.toml")
+    sp_hd.add_argument("--force", action="store_true", help="Overwrite existing scaffolded files")
+    sp_hd.add_argument("--dry-run", action="store_true", help="Preview hardening bundle and actions without writing any files")
+    sp_hd.add_argument("--json", action="store_true", help="Emit structured JSON summary")
+    _add_routing_flags(sp_hd)
+    sp_hd.set_defaults(func=cmd_harden)
 
     sp_prof = sub.add_parser("profile", help="Profile a repository and output its Repo Profile Card")
     sp_prof.add_argument("repo", nargs="?", default=".")
@@ -5648,7 +6405,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--fail-on",
         help="Exit 1 if any finding is at or above this severity (P0, P1, P2, P3, or none; case-insensitive). Unknown values exit 3",
     )
-    sp_sc.add_argument("--exclude-tests", action="store_true", help="Skip standard test and fixture paths")
+    sp_sc.add_argument("--exclude-tests", action="store_true", default=None, help="Skip standard test and fixture paths")
     sp_sc.add_argument("--ignore-rules", help="Comma-separated rule IDs to skip (e.g., SEQ-CI-004,SEQ-IAC-002)")
     sp_sc.add_argument("--only-rules", help="Comma-separated rule IDs to run exclusively")
     sp_sc.add_argument(
@@ -5692,13 +6449,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp_in.add_argument("--drop-in-lite", action="store_true", help="Copy sequrity-lite.md into the repository root")
     sp_in.add_argument("--with-threat-model", action="store_true", help="Scaffold a tailored starter THREAT-MODEL.md")
     sp_in.add_argument("--with-org-context", action="store_true", help="Scaffold a starter .security-audit/context.md")
+    sp_in.add_argument("--with-config", action="store_true", help="Scaffold a starter .sequrity.toml project config")
     sp_in.add_argument("--update-ignores", action="store_true", help="Append audit state exclusions to .gitignore (and .dockerignore if Dockerfile exists)")
     sp_in.add_argument("--force", action="store_true", help="Overwrite existing scaffolded files")
     sp_in.set_defaults(func=cmd_init)
 
-    sp_doc = sub.add_parser("doctor", help="Fast repo security-setup health check (.gitignore, context, CI, scan leads & next step)")
+    sp_doc = sub.add_parser("doctor", help="Fast repo security-setup health check (.gitignore, .sequrity.toml, context, CI & next step)")
     sp_doc.add_argument("repo", nargs="?", default=".")
-    sp_doc.add_argument("--org-tier", choices=["startup", "enterprise", "regulated"], default="startup")
+    sp_doc.add_argument("--org-tier", choices=["startup", "enterprise", "regulated"], default=None)
     sp_doc.add_argument("--jurisdictions", help="Comma-separated geo codes (EU,UK,US-CA,US-FED,US-DOD,IN,BR,VN,SA,AE,AU,NZ)")
     sp_doc.add_argument("--json", action="store_true", help="Emit health report as JSON")
     sp_doc.add_argument("--strict", action="store_true", help="Exit 1 if any warning or P0/P1 static lead is found")
@@ -5725,7 +6483,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_adv = sub.add_parser("advise", help="Offline repository audit advisor (execution readiness, routes, parsers, history, invariants)")
     sp_adv.add_argument("repo", nargs="?", default=".")
     sp_adv.add_argument("--request", choices=["audit", "change", "deep"], default="audit")
-    sp_adv.add_argument("--org-tier", choices=["startup", "enterprise", "regulated"], default="startup")
+    sp_adv.add_argument("--org-tier", choices=["startup", "enterprise", "regulated"], default=None)
     sp_adv.add_argument("--jurisdictions", help="Comma-separated geo codes (EU,UK,US-CA,US-FED,US-DOD,IN,BR,VN,SA,AE,AU,NZ)")
     sp_adv.add_argument("--org-context", help="Optional path to an organization context Markdown file")
     sp_adv.add_argument("--json", action="store_true", help="Emit advice as JSON")

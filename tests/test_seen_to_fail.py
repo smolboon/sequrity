@@ -525,6 +525,30 @@ _RULE_FIXTURES: dict[str, tuple[str, str, str, str]] = {
         "settings.py",
         "SESSION_SERIALIZER = 'django.contrib.sessions.serializers.JSONSerializer'\n",
     ),
+    "SEQ-TLS-001": (
+        "client.py",
+        "requests.get('https://api.example.com', verify=False)\n",
+        "client.py",
+        "requests.get('https://api.example.com', verify=True)\n",
+    ),
+    "SEQ-AUTH-002": (
+        "settings.py",
+        'SECRET_KEY = "changeme"\n',
+        "settings.py",
+        'SECRET_KEY = os.environ["SECRET_KEY"]\n',
+    ),
+    "SEQ-K8S-002": (
+        "pod.yaml",
+        "allowPrivilegeEscalation: true\n",
+        "pod.yaml",
+        "capabilities:\n  drop:\n    - ALL\nallowPrivilegeEscalation: false\n",
+    ),
+    "SEQ-NEXT-001": (
+        "next.config.mjs",
+        "export default { images: { dangerouslyAllowSVG: true } };\n",
+        "next.config.mjs",
+        "export default { images: { dangerouslyAllowSVG: true, contentSecurityPolicy: \"default-src 'self'; script-src 'none'; sandbox;\" } };\n",
+    ),
     "SEQ-MEM-001": (
         "parser.c",
         "strcpy(dst, src);\n",
@@ -568,7 +592,7 @@ class TestScanRuleFixtures(unittest.TestCase):
     def test_every_catalog_rule_has_a_matching_and_nonmatching_fixture(self) -> None:
         catalog = cli.get_all_rule_catalog()
         self.assertEqual(set(_RULE_FIXTURES), set(catalog))
-        self.assertEqual(len(catalog), 36)
+        self.assertEqual(len(catalog), 40)
 
     def test_matching_fixture_hits_and_nonmatching_fixture_does_not(self) -> None:
         for rule_id, (match_path, match, safe_path, safe) in _RULE_FIXTURES.items():

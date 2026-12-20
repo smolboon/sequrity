@@ -1110,7 +1110,7 @@ opened. The complete license is preserved in
             <path d="m5.8 8 1.5 1.5 3-3"/>
           </g>
           <text data-node-label="" x="472" y="82" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Self-Verification CI</text>
-        <text x="472" y="98" class="t-muted" font-size="10.5" text-anchor="middle">21-check QA + 147 tests</text>
+        <text x="472" y="98" class="t-muted" font-size="10.5" text-anchor="middle">21-check QA + 151 tests</text>
         <text x="472" y="112" class="t-security" font-size="7" text-anchor="middle">SHA-pinned CI</text>
         </g>
 
@@ -1148,7 +1148,7 @@ opened. The complete license is preserved in
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
           <text data-node-label="" x="472" y="274" class="t-primary" font-size="11.7" font-weight="600" text-anchor="middle">Phase-0 Profiler &amp; Router</text>
-        <text x="472" y="290" class="t-muted" font-size="10.5" text-anchor="middle">profile / advise / doctor</text>
+        <text x="472" y="290" class="t-muted" font-size="10.5" text-anchor="middle">harden / advise / doctor</text>
         <text x="472" y="304" class="t-backend" font-size="7" text-anchor="middle">100% routing</text>
         </g>
 
@@ -1161,7 +1161,7 @@ opened. The complete license is preserved in
             <path d="m5.8 8 1.5 1.5 3-3"/>
           </g>
           <text data-node-label="" x="472" y="444" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Static Pre-Scanner</text>
-        <text x="472" y="460" class="t-muted" font-size="10.5" text-anchor="middle">36 rules · Action &amp; hooks</text>
+        <text x="472" y="460" class="t-muted" font-size="10.5" text-anchor="middle">40 rules · Action &amp; hooks</text>
         <text x="472" y="474" class="t-security" font-size="7" text-anchor="middle">Redacted SARIF</text>
         </g>
 

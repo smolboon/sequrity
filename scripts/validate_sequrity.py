@@ -15,7 +15,7 @@ Verifies:
 11. Prose `§X.Y` cross-reference integrity across sequrity.md and sequrity-lite.md (0 dangling section IDs)
 12. CLI 100% security + 36/36 GRC routing coverage & 0-finding repo self-scan dogfooding
 13. Reusable action.yml & .pre-commit-hooks.yaml YAML, bash syntax, executable check, and zero input shell-interpolation audit
-14. All 36 CLI static pre-scanner rules map to real sequrity.md modules and pass 20 KB ReDoS latency (<50ms)
+14. All 40 CLI static pre-scanner rules map to real sequrity.md modules and pass 20 KB ReDoS latency (<50ms)
 15. §2.2 and §2.3 reject offensive procedure phrases and keep defensive control markers
 16. §2.8 exists, stays inside 6 KB / 1,500 tokens, and contains no Controls line; §4.10 and §6.7–§6.9 reference §2.8
 17. Prompt G references §2.8 and §2.6, names pass/finding/inconclusive/error, and stays defensive; lite carries the same prompt
@@ -646,7 +646,7 @@ def verify_cli_routing_rules_and_self_scan(
     if invalid_ids:
         errors.append(f"sequrity_cli.py routes nonexistent section ID(s): {invalid_ids}")
 
-    # Check 14: Verify every rule in the 36-rule catalog maps to a real sequrity.md module + ReDoS safety
+    # Check 14: Verify every rule in the 40-rule catalog maps to a real sequrity.md module + ReDoS safety
     catalog = cli.get_all_rule_catalog()
     for rid, meta in catalog.items():
         if meta["module"] not in modules:
@@ -1274,7 +1274,7 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
     # 15. §2.2/§2.3 and the lite control subsection reject offensive procedure phrases
     defensive_sections_checked = verify_defensive_section_phrases(modules, errors, lite_doc)
 
-    # 12 & 14. CLI 100% routing coverage, all 36 rules verified, ReDoS check & repo self-scan dogfooding
+    # 12 & 14. CLI 100% routing coverage, all 40 rules verified, ReDoS check & repo self-scan dogfooding
     scan_rules_count, max_scan_ms = verify_cli_routing_rules_and_self_scan(modules, errors, tree)
 
     # 16. §4.10 / §8.3 are in the Part 10.1 cross-walk, and rule tags are a subset of that module's claims

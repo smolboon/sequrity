@@ -17,9 +17,9 @@ python3 bench/sequrity_bench.py --json
 
 ## What Each Suite Measures
 
-1. **Suite A — Static Pre-Scanner Precision & Recall (48 Production-Shaped Cases):**
-   - **24 vulnerable cases** across Terraform (AWS v4/v5 SGs & IMDSv1), Next.js/React, DOM JS, Spring Boot (stateful, hybrid OAuth2, commented-out stateless), Rails, GitHub Actions, Cloudflare Workers/Pages/Wrangler, Nginx, Envoy, Caddy, Apache Superset, Express, Python/Django, C/Rust, Docker, Supabase, Prisma, and Solidity.
-   - **24 realistic clean production cases** that naïve regex scanners typically false-positive on (AWS ALB port `80`/`443` `0.0.0.0/0` ingress & `egress` rules, `DOMPurify.sanitize(...)` & `sanitizeHtml(...)` in `dangerouslySetInnerHTML`, `el.innerHTML = ''`, pure `SessionCreationPolicy.STATELESS` Spring JWT resource servers, `yaml.SafeLoader`, `torch.load(..., weights_only=True)`, multi-stage non-root Dockerfiles, hardened CI/proxy configs, and doc comments).
+1. **Suite A — Static Pre-Scanner Precision & Recall (56 Production-Shaped Cases):**
+   - **28 vulnerable cases** across Terraform (AWS v4/v5 SGs & IMDSv1), Next.js/React (incl. `dangerouslyAllowSVG` without CSP), DOM JS, Spring Boot (stateful, hybrid OAuth2, commented-out stateless), Rails, GitHub Actions, Cloudflare Workers/Pages/Wrangler, Nginx, Envoy, Caddy, Apache Superset, Express, Python/Django (incl. `django-insecure-` & weak JWT secrets), Node/Python TLS verification disabled, Kubernetes (`hostNetwork` / `SYS_ADMIN` caps), C/Rust, Docker, Supabase, Prisma, and Solidity.
+   - **28 realistic clean production cases** that naïve regex scanners typically false-positive on (AWS ALB port `80`/`443` `0.0.0.0/0` ingress & `egress` rules, `DOMPurify.sanitize(...)` & `sanitizeHtml(...)` in `dangerouslySetInnerHTML`, `el.innerHTML = ''`, pure `SessionCreationPolicy.STATELESS` Spring JWT resource servers, Kubernetes `capabilities.drop: [ALL]`, Next.js `dangerouslyAllowSVG` paired with `contentSecurityPolicy`, `yaml.SafeLoader`, `torch.load(..., weights_only=True)`, multi-stage non-root Dockerfiles, hardened CI/proxy configs, and doc comments).
    - Reports exact **TP / FP / FN / TN, Precision, Recall, F1, and total runtime (ms)**.
 
 2. **Suite B — Adaptive Router, Context Savings & Monorepo Signal Hygiene (8 Archetypes):**
