@@ -113,6 +113,7 @@ SKIP_FILES = {
     # Inert rule fixtures and planted-defect samples live in this module.
     # Same basename skip as test_sequrity_cli.py so dogfood scans stay at 0 findings.
     "test_seen_to_fail.py",
+    "test_scanner_50_rules.py",
     # Suite test that shells out to the coordinate tool. Same skip as the other
     # suite tests so a checkout of this repo does not profile as a target stack.
     "test_sync_coordinates.py",
@@ -286,7 +287,7 @@ ORG_TIER_BASELINES: dict[str, list[str]] = {
 
 SEV_RANK: dict[str, int] = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 
-# 30 line-level ReDoS-safe deterministic rules + 10 structural multi-line analyzers = 40 total rules
+# 38 line-level ReDoS-safe deterministic rules + 12 structural multi-line analyzers = 50 total rules
 SCAN_RULES: list[dict[str, Any]] = [
     {
         "id": "SEQ-SEC-001",
@@ -638,8 +639,10 @@ SCAN_RULES: list[dict[str, Any]] = [
             r"|\bNODE_TLS_REJECT_UNAUTHORIZED\s*[:=]\s*[\"']?0[\"']?"
             r"|\b(?:requests|httpx)\.(?:get|post|put|delete|patch|head|options|request|Session|Client|AsyncClient)\([^)\n]{0,200}\bverify\s*=\s*False\b"
             r"|\bssl\._create_unverified_context\s*\("
+            r"|\bverify_mode\s*=\s*(?:ssl\.)?CERT_NONE\b"
+            r"|\b(?:session|sess|client|http_client|req_session)\.verify\s*=\s*False\b"
         ),
-        "remediation": "Remove `rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, `verify=False`, and `_create_unverified_context()`; trust a scoped CA bundle instead (§3.5).",
+        "remediation": "Remove `rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, `verify=False`, `verify_mode=ssl.CERT_NONE`, and `_create_unverified_context()`; trust a scoped CA bundle instead (§3.5).",
     },
     {
         "id": "SEQ-AUTH-002",
@@ -651,9 +654,12 @@ SCAN_RULES: list[dict[str, Any]] = [
         "globs": ["*.py", "*.js", "*.jsx", "*.ts", "*.tsx", "*.mjs", "*.cjs", "*.env*", "*.rb", "*.go", "*.java", "*.kt", "*.php"],
         "redact": True,
         "regex": re.compile(
-            r"""["']django-insecure-[^"'\n]{6,}["']"""
-            r"""|\b(?:JWT_SECRET|SESSION_SECRET|SECRET_KEY|APP_SECRET|SIGNING_SECRET)\s*[:=]\s*["'](?:secret|changeme|change[-_]?me|default|dev|development|test|password|supersecret|mysecret|keyboard cat|123456|replace[-_]?me)["']"""
-            r"""|\bjwt\.sign\([^,\n]{1,120},\s*["'](?:secret|changeme|default|dev|test|password|supersecret|mysecret)["']""",
+            r"""["']?django-insecure-[^"'\s#]{6,}["']?"""
+            r"""|\b(?:JWT_SECRET|SESSION_SECRET|SECRET_KEY|APP_SECRET|SIGNING_SECRET)(?:\s*:\s*[A-Za-z_][\w\[\]<>| ]{0,30})?\s*(?::=|=|:)\s*["'](?:secret|changeme|change[-_]?me|default|dev|development|test|password|supersecret|mysecret|keyboard cat|123456|replace[-_]?me)["']"""
+            r"""|^\s*(?:export\s+)?(?:JWT_SECRET|SESSION_SECRET|SECRET_KEY|APP_SECRET|SIGNING_SECRET)\s*=\s*(?:secret|changeme|change[-_]?me|default|dev|development|test|password|supersecret|mysecret|123456|replace[-_]?me)(?:\s|#|$)"""
+            r"""|\b(?:JWT_SECRET|SESSION_SECRET|SECRET_KEY|APP_SECRET|SIGNING_SECRET)\s*(?:\|\||\?\?)\s*["'](?:secret|changeme|change[-_]?me|default|dev|development|test|password|supersecret|mysecret|keyboard cat|123456|replace[-_]?me)["']"""
+            r"""|\bjwt\.sign\([^)\n]{1,160},\s*["'](?:secret|changeme|change[-_]?me|default|dev|development|test|password|supersecret|mysecret|keyboard cat|123456)["']"""
+            r"""|\bsession\s*\(\s*\{[^}\n]{0,160}\bsecret\s*:\s*["'](?:secret|changeme|change[-_]?me|default|dev|development|test|password|supersecret|mysecret|keyboard cat|123456)["']""",
             re.I,
         ),
         "remediation": "Load high-entropy (>=256-bit) signing keys from a secret manager/KMS and fail closed at startup if the env var is unset (§4.4, §3.2).",
@@ -668,8 +674,9 @@ SCAN_RULES: list[dict[str, Any]] = [
         "globs": ["*.yml", "*.yaml"],
         "redact": False,
         "regex": re.compile(
-            r"^\s*(?:hostNetwork|hostIPC|allowPrivilegeEscalation)\s*:\s*true\b"
-            r"|^\s*-\s*[\"']?(?:SYS_ADMIN|NET_ADMIN|SYS_PTRACE|ALL)[\"']?\s*$"
+            r"\b(?:hostNetwork|hostIPC|allowPrivilegeEscalation)\s*:\s*true\b"
+            r"|^\s*-\s*[\"']?(?:CAP_)?(?:SYS_ADMIN|NET_ADMIN|SYS_PTRACE|ALL)[\"']?(?:\s|#|$)"
+            r"|\b(?:add|cap_add|addCapabilities)\s*:\s*\[[^\]\n]{0,200}\b(?:CAP_)?(?:SYS_ADMIN|NET_ADMIN|SYS_PTRACE|ALL)\b"
         ),
         "remediation": "Disable `hostNetwork`/`hostIPC`, set `allowPrivilegeEscalation: false`, and drop `ALL` capabilities without adding `SYS_ADMIN`/`NET_ADMIN`/`SYS_PTRACE` (§8.6).",
     },
@@ -682,8 +689,142 @@ SCAN_RULES: list[dict[str, Any]] = [
         "controls": "SOC2:CC6.6 | ISO27001:A.8.28",
         "globs": ["next.config.*"],
         "redact": False,
-        "regex": re.compile(r"\bdangerouslyAllowSVG\s*:\s*true\b"),
+        "regex": re.compile(r"""["']?\bdangerouslyAllowSVG\b["']?\s*:\s*true\b"""),
         "remediation": "Keep `dangerouslyAllowSVG: false` or pair it with a strict `contentSecurityPolicy: \"default-src 'self'; script-src 'none'; sandbox;\"` and `contentDispositionType: 'attachment'` (§7.4).",
+    },
+    {
+        "id": "SEQ-PY-005",
+        "title": "Dynamic Python eval() or exec() on Non-Literal Expression",
+        "severity": "P0",
+        "cwe": "CWE-95",
+        "module": "5.2",
+        "controls": "SOC2:CC6.6 | ISO27001:A.8.28 | PCI:6.2.4",
+        "globs": ["*.py"],
+        "redact": False,
+        "regex": re.compile(r"(?:(?<![.\w])|\bbuiltins\.)(?:eval|exec)\s*\("),
+        "remediation": "Eliminate dynamic `eval()`/`exec()`; parse structured literals with `ast.literal_eval()` or dispatch through an explicit allowlist of operations (§5.2).",
+    },
+    {
+        "id": "SEQ-JS-002",
+        "title": "Unsafe JavaScript/TypeScript eval(), new Function(), or Interpolated Shell exec()",
+        "severity": "P0",
+        "cwe": "CWE-95",
+        "module": "5.2",
+        "controls": "SOC2:CC6.6 | ISO27001:A.8.28 | PCI:6.2.4",
+        "globs": ["*.js", "*.jsx", "*.ts", "*.tsx", "*.mjs", "*.cjs"],
+        "redact": False,
+        "regex": re.compile(
+            r"(?<![.\w$])eval\s*\("
+            r"|\bnew\s+Function\s*\("
+            r"|\bchild_process\.exec(?:Sync)?\s*\(\s*`[^`\n]{0,200}\$\{"
+            r"|(?<![.\w$])exec(?:Sync)?\s*\(\s*`[^`\n]{0,200}\$\{"
+        ),
+        "remediation": "Avoid `eval()`/`new Function()` on dynamic input and replace interpolated `child_process.exec()` with `execFile()` / `spawn()` using an explicit argv array and `shell: false` (§5.2).",
+    },
+    {
+        "id": "SEQ-GRAPHQL-001",
+        "title": "GraphQL Introspection or Playground Unconditionally Enabled",
+        "severity": "P1",
+        "cwe": "CWE-200",
+        "module": "7.2",
+        "controls": "SOC2:CC6.6 | ISO27001:A.8.28 | PCI:6.2.4",
+        "globs": ["*.js", "*.jsx", "*.ts", "*.tsx", "*.mjs", "*.cjs", "*.py", "*.yml", "*.yaml", "*.properties"],
+        "redact": False,
+        "regex": re.compile(
+            r"""(?:["']?\b(?:introspection|graphiql|playground)\b["']?\s*[:=]\s*(?:true|True)\b"""
+            r"""|\bgraphql\.(?:graphiql|playground|introspection)\.enabled\s*=\s*true\b)"""
+        ),
+        "remediation": "Disable GraphQL introspection, GraphiQL, and Playground in production or gate them strictly behind `NODE_ENV !== 'production'` / `DEBUG` (§7.2).",
+    },
+    {
+        "id": "SEQ-IAC-003",
+        "title": "Unencrypted Terraform Storage/Database or Disabled S3 Public Access Block",
+        "severity": "P0",
+        "cwe": "CWE-311",
+        "module": "8.4",
+        "controls": "SOC2:CC6.6 | ISO27001:A.5.23",
+        "globs": ["*.tf"],
+        "redact": False,
+        "regex": re.compile(
+            r"\b(?:storage_encrypted|encrypted|block_public_acls|block_public_policy"
+            r"|ignore_public_acls|restrict_public_buckets)\s*=\s*false\b"
+        ),
+        "remediation": "Enable encryption at rest (`storage_encrypted = true` / `encrypted = true` with KMS) and set all four S3 Public Access Block flags to `true` (§8.4).",
+    },
+    {
+        "id": "SEQ-OAUTH-001",
+        "title": "Insecure OAuth Redirect Wildcard or Session Cookie Security Flag",
+        "severity": "P0",
+        "cwe": "CWE-601",
+        "module": "4.5",
+        "controls": "SOC2:CC6.1 | ISO27001:A.8.5",
+        "globs": ["*.py", "*.js", "*.jsx", "*.ts", "*.tsx", "*.mjs", "*.cjs", "*.rb", "*.php", "*.java", "*.kt", "*.go", "*.yml", "*.yaml", "*.json"],
+        "redact": False,
+        "regex": re.compile(
+            r"""\bSESSION_COOKIE_(?:HTTPONLY|SECURE)\s*=\s*False\b"""
+            r"""|["']?\bhttpOnly\b["']?\s*:\s*false\b"""
+            r"""|\bhttponly\s*=\s*False\b"""
+            r"""|["']?\bsecure\b["']?\s*:\s*false\b"""
+            r"""|["']?\b(?:redirect_uris?|redirectUris?)\b["']?\s*[:=]\s*(?:\[[^\]\n]{0,200}\*[^\]\n]{0,100}\]|["'][^"'\n]{0,150}\*[^"'\n]{0,150}["'])"""
+        ),
+        "remediation": "Enforce `HttpOnly` and `Secure` (with `SameSite=Lax|Strict`) on session cookies and pin exact-match OAuth `redirect_uri` allowlists without wildcards (§4.5, §4.3).",
+    },
+    {
+        "id": "SEQ-MCP-001",
+        "title": "MCP/Agent Server Bound to 0.0.0.0 or Shell-Enabled Tool Execution",
+        "severity": "P0",
+        "cwe": "CWE-284",
+        "module": "8.1",
+        "controls": "ISO42001:A.8 | EU-AI-Act:Art.15",
+        "globs": [
+            "*mcp*.py", "*mcp*.js", "*mcp*.ts", "*mcp*.mjs", "*mcp*.cjs",
+            "*agent*.py", "*agent*.js", "*agent*.ts", "*agent*.mjs", "*agent*.cjs",
+            "*tool*.py", "*tool*.js", "*tool*.ts", "*tool*.mjs", "*tool*.cjs",
+        ],
+        "redact": False,
+        "regex": re.compile(
+            r"""\bhost\s*[:=]\s*["']0\.0\.0\.0["']"""
+            r"""|\.(?:listen|bind)\s*\([^)\n]{0,120}["']0\.0\.0\.0["']"""
+            r"""|\b(?:spawn|spawnSync|execSync)\s*\([^)\n]{0,200}\bshell\s*:\s*true\b"""
+            r"""|\bshell\s*:\s*true\b"""
+        ),
+        "remediation": "Bind local MCP/agent servers to `127.0.0.1` with explicit OAuth/token authentication and disable `shell: true` in agent tool subprocess invocations (§8.1, §5.2).",
+    },
+    {
+        "id": "SEQ-SQL-002",
+        "title": "Raw SQL String Interpolation or Concatenation (SQL Injection)",
+        "severity": "P0",
+        "cwe": "CWE-89",
+        "module": "5.1",
+        "controls": "SOC2:CC6.6 | ISO27001:A.8.28 | PCI:6.2.4",
+        "globs": ["*.py", "*.js", "*.jsx", "*.ts", "*.tsx", "*.mjs", "*.cjs"],
+        "redact": False,
+        "regex": re.compile(
+            r"""\.(?:query|raw)\s*\(\s*`\s*(?i:SELECT\s+|INSERT\s+INTO\s+|UPDATE\s+[A-Za-z_"`\[\]][\w."`\[\]]{0,60}\s+SET\b|DELETE\s+FROM\s+)[^`\n]{0,240}\$\{"""
+            r"""|\.(?:query|raw)\s*\(\s*(?:"\s*(?i:SELECT\s+|INSERT\s+INTO\s+|UPDATE\s+[A-Za-z_`\[\]][\w.`\[\]]{0,60}\s+SET\b|DELETE\s+FROM\s+)[^"\n]{0,240}"|'\s*(?i:SELECT\s+|INSERT\s+INTO\s+|UPDATE\s+[A-Za-z_"`\[\]][\w."`\[\]]{0,60}\s+SET\b|DELETE\s+FROM\s+)[^'\n]{0,240}')\s*\+"""
+            r"""|\.(?:execute|executemany|exec_driver_sql)\s*\(\s*(?:[fF][rR]?|[rR][fF])(?:"\s*(?i:SELECT\s+|INSERT\s+INTO\s+|UPDATE\s+[A-Za-z_`\[\]][\w.`\[\]]{0,60}\s+SET\b|DELETE\s+FROM\s+)[^"\n]{0,240}\{|'\s*(?i:SELECT\s+|INSERT\s+INTO\s+|UPDATE\s+[A-Za-z_"`\[\]][\w."`\[\]]{0,60}\s+SET\b|DELETE\s+FROM\s+)[^'\n]{0,240}\{)"""
+            r"""|\.(?:execute|executemany|exec_driver_sql)\s*\(\s*(?:"\s*(?i:SELECT\s+|INSERT\s+INTO\s+|UPDATE\s+[A-Za-z_`\[\]][\w.`\[\]]{0,60}\s+SET\b|DELETE\s+FROM\s+)[^"\n]{0,240}"|'\s*(?i:SELECT\s+|INSERT\s+INTO\s+|UPDATE\s+[A-Za-z_"`\[\]][\w."`\[\]]{0,60}\s+SET\b|DELETE\s+FROM\s+)[^'\n]{0,240}')\s*(?:\+|%|\.format\s*\()"""
+        ),
+        "remediation": "Pass user values exclusively as bound parameters (`?`, `%s`, `$1`, `:name`) or typed ORM/query-builder calls — never interpolate or concatenate into SQL strings (§5.1).",
+    },
+    {
+        "id": "SEQ-XML-001",
+        "title": "Unsafe XML Parser Configuration Allowing XXE / External Entities",
+        "severity": "P1",
+        "cwe": "CWE-611",
+        "module": "5.5",
+        "controls": "SOC2:CC6.6 | ISO27001:A.8.28 | PCI:6.2.4",
+        "globs": ["*.py", "*.js", "*.jsx", "*.ts", "*.tsx", "*.mjs", "*.cjs", "*.java", "*.kt", "*.php", "*.rb", "*.cs"],
+        "redact": False,
+        "regex": re.compile(
+            r"""\bresolve_entities\s*=\s*True\b"""
+            r"""|\bnoent\s*:\s*true\b"""
+            r"""|\bFEATURE_SECURE_PROCESSING[^,\n]{0,60},\s*false\b"""
+            r"""|disallow-doctype-decl["']?\s*,\s*false\b"""
+            r"""|\bLIBXML_NOENT\b""",
+            re.I,
+        ),
+        "remediation": "Disable DTDs and external entity resolution (`defusedxml`, `resolve_entities=False`, `noent: false`, `FEATURE_SECURE_PROCESSING=true`, `disallow-doctype-decl=true`) (§5.5).",
     },
 ]
 
@@ -778,6 +919,24 @@ STRUCTURAL_RULE_META: dict[str, dict[str, str]] = {
         "controls": "SOC2:CC6.6 | ISO27001:A.5.23",
         "globs": "Dockerfile*",
         "remediation": "Add a dedicated non-root `USER` instruction before `CMD`/`ENTRYPOINT` and verify checksums instead of piping `curl | sh` (§8.6).",
+    },
+    "SEQ-SUPPLY-001": {
+        "title": "Dependency Confusion --extra-index-url Without Hashes or npm Lifecycle Pipe-to-Shell",
+        "severity": "P0",
+        "cwe": "CWE-829",
+        "module": "3.7",
+        "controls": "SOC2:CC8.1 | ISO27001:A.8.25 | NIST-CSF:GV.SC",
+        "globs": "requirements*.txt, pip.conf, package.json",
+        "remediation": "Replace `--extra-index-url` with a single private proxy `--index-url` or enforce `--require-hashes`, and remove `curl|sh`/`wget|bash` from npm lifecycle scripts (§3.7).",
+    },
+    "SEQ-WEB3-002": {
+        "title": "Unprotected Solidity Upgradeable initialize() Missing initializer/reinitializer Modifier",
+        "severity": "P0",
+        "cwe": "CWE-284",
+        "module": "8.3",
+        "controls": "ISO27001:A.8.3 | ISO27001:A.8.28 | SOC2:CC6.1",
+        "globs": "*.sol",
+        "remediation": "Protect external/public `initialize(...)` functions with OpenZeppelin `initializer` or `reinitializer(version)` and invoke `_disableInitializers()` in the implementation constructor (§8.3).",
     },
 }
 
@@ -3029,7 +3188,7 @@ def _strip_c_style_comments_text(text: str) -> str:
                 quote = None
             i += 1
             continue
-        if ch in ('"', "'"):
+        if ch in ('"', "'", "`"):
             quote = ch
             out.append(ch)
             i += 1
@@ -3200,44 +3359,812 @@ def _auth_csrf_match_is_safe(rel_posix: str, lines: list[str], idx0: int, rule_r
     return True
 
 
-def _k8s_cap_match_is_safe(lines: list[str], idx0: int) -> bool:
-    """Distinguish Kubernetes `capabilities.drop: [ALL]` (safe) from `capabilities.add: [SYS_ADMIN|ALL]` (unsafe)."""
+_K8S_DIRECT_UNSAFE_RE = re.compile(
+    r"\b(?:hostNetwork|hostIPC|allowPrivilegeEscalation)\s*:\s*true\b"
+    r"|\b(?:add|cap_add|addCapabilities)\s*:\s*\[[^\]\n]{0,200}\b(?:CAP_)?(?:SYS_ADMIN|NET_ADMIN|SYS_PTRACE|ALL)\b"
+)
+
+
+def _k8s_cap_match_is_safe(lines: list[str], idx0: int, rule_rx: re.Pattern[str]) -> bool:
+    """Distinguish YAML capabilities.drop/cap_drop/dropCapabilities/policies (safe) from add/cap_add (unsafe)."""
     raw = lines[idx0]
-    stripped = raw.strip()
-    if stripped.startswith("#"):
+    if raw.lstrip().startswith("#"):
         return True
+    code_line = _strip_py_line_comment(raw)
+    if not rule_rx.search(code_line):
+        return True
+    if _K8S_DIRECT_UNSAFE_RE.search(code_line):
+        return False
+    stripped = code_line.strip()
     if not stripped.startswith("-"):
         return False
     item_indent = len(raw) - len(raw.lstrip())
-    is_all = bool(re.match(r'^-\s*["\']?ALL["\']?\s*$', stripped))
-    for back in range(idx0 - 1, max(-1, idx0 - 12), -1):
+    for back in range(idx0 - 1, max(-1, idx0 - 200), -1):
         prev = lines[back]
-        p_strip = prev.split("#", 1)[0].strip()
+        p_strip = _strip_py_line_comment(prev).strip()
         if not p_strip:
             continue
         p_indent = len(prev) - len(prev.lstrip())
         if p_indent < item_indent or (p_indent == item_indent and not p_strip.startswith("-")):
-            if re.match(r"^drop\s*:", p_strip):
-                return True
-            if re.match(r"^add\s*:", p_strip):
+            if re.match(r"^(?:add|cap_add|addCapabilities)\s*:", p_strip):
                 return False
-            # Any other YAML key: `- ALL` outside `add:` is benign; named dangerous caps under unknown key still warn only if under capabilities
-            return is_all
-    return is_all
+            return True
+    return True
+
+
+_JS_QUOTED_STR_RE = re.compile(r'"((?:\\.|[^"\\])*)"|\'((?:\\.|[^\'\\])*)\'|`((?:\\.|[^`\\])*)`')
+
+
+def _csp_is_restrictive_for_svg(csp: str) -> bool:
+    s = csp.strip()
+    if not s:
+        return False
+    low = s.lower()
+    if "'unsafe-inline'" in low or "'unsafe-eval'" in low:
+        return False
+    if re.search(r"\b(?:default-src|script-src)\s+\*(?:\s|;|$)", low):
+        return False
+    return ("script-src 'none'" in low) or bool(re.search(r"\bsandbox\b", low))
+
+
+def _enclosing_js_brace_block(doc: str, offset: int) -> str:
+    """Return the innermost `{ ... }` object literal containing `offset`, skipping string literals."""
+    stack: list[int] = []
+    blocks: list[tuple[int, int]] = []
+    quote: str | None = None
+    escaped = False
+    for i, ch in enumerate(doc):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'", "`"):
+            quote = ch
+            continue
+        if ch == "{":
+            stack.append(i)
+        elif ch == "}" and stack:
+            blocks.append((stack.pop(), i))
+    containing = [b for b in blocks if b[0] <= offset <= b[1]]
+    if not containing:
+        return doc
+    lo, hi = min(containing, key=lambda b: b[1] - b[0])
+    return doc[lo : hi + 1]
 
 
 def _next_svg_match_is_safe(lines: list[str], idx0: int, rule_rx: re.Pattern[str], file_cache: dict[str, Any]) -> bool:
-    """Suppress SEQ-NEXT-001 on comments or when Next.js configures an explicit `contentSecurityPolicy`."""
+    """Suppress SEQ-NEXT-001 on comments or when the enclosing images block sets a restrictive `contentSecurityPolicy`."""
+    stripped_doc = file_cache.get("c_stripped_keep_lines")
+    if stripped_doc is None:
+        stripped_doc = _strip_c_style_comments_keep_lines("\n".join(lines))
+        file_cache["c_stripped_keep_lines"] = stripped_doc
+        file_cache["c_stripped_lines"] = stripped_doc.splitlines()
+    stripped_lines: list[str] = file_cache["c_stripped_lines"]
+    code_line = stripped_lines[idx0] if idx0 < len(stripped_lines) else ""
+    m = rule_rx.search(code_line)
+    if not m:
+        return True
+
+    offset = sum(len(ln) + 1 for ln in stripped_lines[:idx0]) + m.start()
+    block = _enclosing_js_brace_block(stripped_doc, offset)
+    m_csp = re.search(r"""["']?\bcontentSecurityPolicy\b["']?\s*:\s*""", block)
+    if not m_csp:
+        return False
+    tail = block[m_csp.end() :]
+    m_q = _JS_QUOTED_STR_RE.match(tail)
+    if m_q:
+        val = m_q.group(1) if m_q.group(1) is not None else (m_q.group(2) if m_q.group(2) is not None else m_q.group(3))
+        return _csp_is_restrictive_for_svg(val or "")
+    m_id = re.match(r"([A-Za-z_$][\w$]*)\b", tail)
+    if m_id:
+        ident = re.escape(m_id.group(1))
+        m_decl = re.search(rf"\b(?:const|let|var)\s+{ident}\s*=\s*", stripped_doc)
+        if m_decl:
+            m_dq = _JS_QUOTED_STR_RE.match(stripped_doc[m_decl.end() :])
+            if m_dq:
+                val = m_dq.group(1) if m_dq.group(1) is not None else (m_dq.group(2) if m_dq.group(2) is not None else m_dq.group(3))
+                return _csp_is_restrictive_for_svg(val or "")
+    return False
+
+
+_SCAN_RULE_BY_ID: dict[str, dict[str, Any]] = {r["id"]: r for r in SCAN_RULES}
+_PIPE_TO_SHELL_RE = re.compile(r"\b(?:curl|wget)\b[^|;\n]{1,200}\|\s*(?:sh|bash|zsh)\b")
+_ENV_GUARD_RE = re.compile(
+    r"\b(?:NODE_ENV|DEBUG|APP_ENV|FLASK_ENV|DJANGO_ENV|RAILS_ENV|process\.env|os\.environ|os\.getenv|"
+    r"import\.meta\.env|isDev|is_dev|isProd|is_prod|isProduction|is_production)\b"
+    r"|\benv\b\s*(?:===?|!==?|\.|\[)"
+)
+_PY_SQL_TEXT_RE = re.compile(
+    r"^\s*(?:SELECT\s+[\s\S]{1,400}?\bFROM\b|INSERT\s+INTO\s+|UPDATE\s+\S+\s+SET\b|DELETE\s+FROM\s+)",
+    re.I,
+)
+_SUBPROCESS_FUNCS = frozenset({"run", "Popen", "call", "check_call", "check_output"})
+_HTTP_CLIENT_FUNCS = frozenset(
+    {"get", "post", "put", "delete", "patch", "head", "options", "request", "Session", "Client", "AsyncClient"}
+)
+
+
+def _strip_py_line_comment(line: str) -> str:
+    """Linear-time Python `#` comment stripper preserving quoted string literals."""
+    out: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for ch in line:
+        if quote is not None:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(ch)
+            continue
+        if ch == "#":
+            break
+        out.append(ch)
+    return "".join(out)
+
+
+def _strip_c_style_comments_keep_lines(text: str) -> str:
+    """Linear-time C/Solidity comment stripper preserving exact newline count for line mapping."""
+    out: list[str] = []
+    n = len(text)
+    i = 0
+    quote: str | None = None
+    escaped = False
+    while i < n:
+        ch = text[i]
+        if quote is not None:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in ('"', "'", "`"):
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            if nl < 0:
+                break
+            out.append("\n")
+            i = nl + 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            if end < 0:
+                out.append("\n" * text[i:].count("\n"))
+                break
+            out.append("\n" * text[i : end + 2].count("\n") + " ")
+            i = end + 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _scan_supply_chain_file(rel_posix: str, lines: list[str]) -> list[dict[str, Any]]:
+    """Detect Python dependency confusion (--extra-index-url without hashes) and npm lifecycle pipe-to-shell."""
+    findings: list[dict[str, Any]] = []
+    meta = STRUCTURAL_RULE_META["SEQ-SUPPLY-001"]
+    low_fname = Path(rel_posix).name.lower()
+
+    if fnmatch.fnmatch(low_fname, "requirements*.txt"):
+        code_lines = [line.split("#", 1)[0] for line in lines]
+        has_require_hashes = any(re.search(r"(?:^|\s)--require-hashes(?:\s|$)", cl) for cl in code_lines)
+        if not has_require_hashes:
+            for i, (raw, code) in enumerate(zip(lines, code_lines), 1):
+                if re.search(r"(?:^|\s)--extra-index-url(?:\s|=|$)", code) and not _line_is_suppressed(raw, "SEQ-SUPPLY-001"):
+                    findings.append(_make_finding("SEQ-SUPPLY-001", meta, rel_posix, i, raw.strip()[:120]))
+        return findings
+
+    if low_fname in ("pip.conf", "pip.ini"):
+        code_lines = [re.split(r"[#;]", line, maxsplit=1)[0] for line in lines]
+        has_require_hashes = any(
+            re.search(r"^\s*require-hashes\s*[:=]\s*(?:true|1|yes)\b|(?:^|\s)--require-hashes(?:\s|$)", cl, re.I)
+            for cl in code_lines
+        )
+        if not has_require_hashes:
+            for i, (raw, code) in enumerate(zip(lines, code_lines), 1):
+                if re.search(r"^\s*extra-index-url\s*[:=]|(?:^|\s)--extra-index-url(?:\s|=|$)", code, re.I) and not _line_is_suppressed(raw, "SEQ-SUPPLY-001"):
+                    findings.append(_make_finding("SEQ-SUPPLY-001", meta, rel_posix, i, raw.strip()[:120]))
+        return findings
+
+    if low_fname == "package.json":
+        text = "\n".join(lines)
+        parsed = None
+        try:
+            parsed = json.loads(text)
+        except (ValueError, TypeError):
+            parsed = None
+
+        if isinstance(parsed, dict):
+            scripts = parsed.get("scripts")
+            if isinstance(scripts, dict):
+                scripts_start = 0
+                for idx, ln in enumerate(lines):
+                    if re.search(r'"scripts"\s*:', ln):
+                        scripts_start = idx
+                        break
+                for hook in ("preinstall", "install", "postinstall"):
+                    cmd = scripts.get(hook)
+                    if isinstance(cmd, str) and _PIPE_TO_SHELL_RE.search(cmd):
+                        hook_rx = re.compile(rf'"{hook}"\s*:')
+                        lineno = 1
+                        for idx in range(scripts_start, len(lines)):
+                            if hook_rx.search(lines[idx]):
+                                lineno = idx + 1
+                                break
+                        else:
+                            for idx, ln in enumerate(lines):
+                                if hook_rx.search(ln):
+                                    lineno = idx + 1
+                                    break
+                        if not _line_is_suppressed(lines[lineno - 1], "SEQ-SUPPLY-001"):
+                            findings.append(
+                                _make_finding("SEQ-SUPPLY-001", meta, rel_posix, lineno, f'"{hook}": "{cmd}"'[:120])
+                            )
+            return findings
+
+        # Fallback for malformed/JSONC package.json
+        fallback_rx = re.compile(r'"(?:preinstall|install|postinstall)"\s*:\s*"([^"\n]{1,300})"')
+        for i, line in enumerate(lines, 1):
+            m = fallback_rx.search(line)
+            if m and _PIPE_TO_SHELL_RE.search(m.group(1)) and not _line_is_suppressed(line, "SEQ-SUPPLY-001"):
+                findings.append(_make_finding("SEQ-SUPPLY-001", meta, rel_posix, i, line.strip()[:120]))
+    return findings
+
+
+def _scan_solidity_file(rel_posix: str, lines: list[str]) -> list[dict[str, Any]]:
+    """Detect external/public Solidity `initialize(...)` functions missing `initializer`/`reinitializer` modifiers."""
+    findings: list[dict[str, Any]] = []
+    meta = STRUCTURAL_RULE_META["SEQ-WEB3-002"]
+    stripped = _strip_c_style_comments_keep_lines("\n".join(lines))
+    n = len(stripped)
+
+    for m in re.finditer(r"\bfunction\s+initialize\s*\(", stripped):
+        # Scan balanced parameter list (...)
+        pos = m.end() - 1
+        limit = min(n, pos + 4000)
+        depth = 0
+        quote: str | None = None
+        escaped = False
+        close_paren = -1
+        while pos < limit:
+            ch = stripped[pos]
+            if quote is not None:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == quote:
+                    quote = None
+            elif ch in ('"', "'"):
+                quote = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    close_paren = pos
+                    break
+            pos += 1
+        if close_paren < 0:
+            continue
+
+        # Scan declaration tail after ')' until body '{' or interface terminator ';'
+        tail_pos = close_paren + 1
+        tail_limit = min(n, tail_pos + 1500)
+        quote = None
+        escaped = False
+        brace_pos = -1
+        is_interface_decl = False
+        while tail_pos < tail_limit:
+            ch = stripped[tail_pos]
+            if quote is not None:
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == quote:
+                    quote = None
+            elif ch in ('"', "'"):
+                quote = ch
+            elif ch == ";":
+                is_interface_decl = True
+                break
+            elif ch == "{":
+                brace_pos = tail_pos
+                break
+            tail_pos += 1
+
+        if is_interface_decl or brace_pos < 0:
+            continue
+
+        sig_tail = stripped[close_paren + 1 : brace_pos]
+        if not re.search(r"\b(?:external|public)\b", sig_tail):
+            continue
+        if re.search(r"\b(?:initializer|reinitializer)\b", sig_tail):
+            continue
+
+        start_line = stripped.count("\n", 0, m.start()) + 1
+        brace_line = stripped.count("\n", 0, brace_pos) + 1
+        if any(_line_is_suppressed(lines[ln - 1], "SEQ-WEB3-002") for ln in range(start_line, min(len(lines), brace_line) + 1)):
+            continue
+        snippet = lines[start_line - 1].strip()[:120] if 1 <= start_line <= len(lines) else "function initialize(...)"
+        findings.append(_make_finding("SEQ-WEB3-002", meta, rel_posix, start_line, snippet))
+
+    return findings
+
+
+def _parse_python_ast(content: str) -> Any | None:
+    """Safely parse Python source via stdlib `ast.parse`, suppressing SyntaxWarning and falling back on error."""
+    import ast
+    import warnings
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            warnings.simplefilter("ignore", DeprecationWarning)
+            return ast.parse(content)
+    except (SyntaxError, ValueError, TypeError, RecursionError):
+        return None
+
+
+def _collect_py_string_spans(tree: Any, lines: list[str]) -> list[tuple[int, int, int, int]]:
+    """Return (start_line, start_char, end_line, end_char) for Python docstrings and multiline string literals."""
+    import ast
+
+    spans: list[tuple[int, int, int, int]] = []
+    line_bytes: dict[int, bytes] = {}
+
+    def _byte_to_char(lineno: int, col_byte: int) -> int:
+        if lineno < 1 or lineno > len(lines):
+            return col_byte
+        raw_b = line_bytes.get(lineno)
+        if raw_b is None:
+            raw_b = lines[lineno - 1].encode("utf-8")
+            line_bytes[lineno] = raw_b
+        return len(raw_b[:col_byte].decode("utf-8", errors="ignore"))
+
+    def _add_node(node: Any) -> None:
+        sl = getattr(node, "lineno", None)
+        el = getattr(node, "end_lineno", None)
+        sc = getattr(node, "col_offset", None)
+        ec = getattr(node, "end_col_offset", None)
+        if sl is None or el is None or sc is None or ec is None:
+            return
+        spans.append((sl, _byte_to_char(sl, sc), el, _byte_to_char(el, ec)))
+
+    def _visit(node: Any, in_joined_str: bool = False) -> None:
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            _add_node(node.value)
+            return
+        if isinstance(node, ast.JoinedStr):
+            for child in ast.iter_child_nodes(node):
+                _visit(child, in_joined_str=True)
+            return
+        if (
+            not in_joined_str
+            and isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and (getattr(node, "end_lineno", 0) or 0) > (getattr(node, "lineno", 0) or 0)
+        ):
+            _add_node(node)
+            return
+        for child in ast.iter_child_nodes(node):
+            _visit(child, in_joined_str=in_joined_str)
+
+    _visit(tree)
+    return spans
+
+
+def _py_match_in_spans(spans: list[tuple[int, int, int, int]], lineno: int, start_char: int, end_char: int) -> bool:
+    for sl, sc, el, ec in spans:
+        if lineno < sl or lineno > el:
+            continue
+        if sl < lineno < el:
+            return True
+        if sl == lineno == el:
+            if sc <= start_char and end_char <= ec:
+                return True
+        elif sl == lineno < el:
+            if start_char >= sc:
+                return True
+        elif sl < lineno == el:
+            if end_char <= ec:
+                return True
+    return False
+
+
+def _py_line_in_spans(spans: list[tuple[int, int, int, int]], lineno: int, line_len: int) -> bool:
+    for sl, sc, el, ec in spans:
+        if sl < lineno < el:
+            return True
+        if sl == lineno == el and sc == 0 and ec >= line_len:
+            return True
+    return False
+
+
+def _scan_python_ast(rel_posix: str, content: str, *, _tree: Any = None) -> list[dict[str, Any]]:
+    """AST-based Python analyzer catching multi-line calls for SEQ-PY-001/002/005, SEQ-TLS-001, and SEQ-SQL-002."""
+    import ast
+
+    tree = _tree if _tree is not None else _parse_python_ast(content)
+    if tree is None:
+        return []
+
+    lines = content.splitlines()
+    module_aliases: dict[str, str] = {}
+    func_aliases: dict[str, tuple[str, str]] = {}
+    loader_aliases: dict[str, str] = {}
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                local = alias.asname or alias.name.split(".", 1)[0]
+                module_aliases[local] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            mod = node.module
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                local = alias.asname or alias.name
+                func_aliases[local] = (mod, alias.name)
+                if mod in ("yaml", "yaml.loader", "yaml.cyaml", "ruamel.yaml"):
+                    loader_aliases[local] = alias.name
+
+    def _dotted_parts(node: ast.AST) -> list[str] | None:
+        parts: list[str] = []
+        cur: ast.AST = node
+        while isinstance(cur, ast.Attribute):
+            parts.append(cur.attr)
+            cur = cur.value
+        if isinstance(cur, ast.Name):
+            parts.append(cur.id)
+            parts.reverse()
+            return parts
+        return None
+
+    def _resolve_call_target(func: ast.AST) -> tuple[str | None, str | None]:
+        if isinstance(func, ast.Name):
+            if func.id in func_aliases:
+                return func_aliases[func.id]
+            return None, func.id
+        parts = _dotted_parts(func)
+        if not parts or len(parts) < 2:
+            return None, None
+        root_mod = module_aliases.get(parts[0], parts[0])
+        if len(parts) == 2:
+            return root_mod, parts[1]
+        return f"{root_mod}.{'.'.join(parts[1:-1])}", parts[-1]
+
+    def _get_kw(call: ast.Call, name: str) -> ast.AST | None:
+        for kw in call.keywords:
+            if kw.arg == name:
+                return kw.value
+        return None
+
+    def _is_const_bool(node: ast.AST | None, expected: bool) -> bool:
+        return isinstance(node, ast.Constant) and node.value is expected
+
+    def _is_safe_yaml_loader(arg: ast.AST | None) -> bool:
+        if arg is None:
+            return False
+        if isinstance(arg, ast.Name):
+            return loader_aliases.get(arg.id, arg.id) in ("SafeLoader", "CSafeLoader")
+        if isinstance(arg, ast.Attribute):
+            return arg.attr in ("SafeLoader", "CSafeLoader")
+        return False
+
+    def _flatten_add(expr: ast.AST) -> list[ast.AST]:
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+            return _flatten_add(expr.left) + _flatten_add(expr.right)
+        return [expr]
+
+    def _is_dynamic_raw_sql(expr: ast.AST) -> bool:
+        # Unwrap SQLAlchemy text(...) wrapper if present
+        if isinstance(expr, ast.Call) and len(expr.args) == 1:
+            t_mod, t_fn = _resolve_call_target(expr.func)
+            if t_fn == "text" and t_mod in (None, "sqlalchemy", "sql"):
+                expr = expr.args[0]
+
+        if isinstance(expr, ast.JoinedStr):
+            has_dynamic = any(isinstance(v, ast.FormattedValue) for v in expr.values)
+            if not has_dynamic:
+                return False
+            assembled = "".join(
+                v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else " _ "
+                for v in expr.values
+            )
+            return bool(_PY_SQL_TEXT_RE.match(assembled))
+
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+            parts = _flatten_add(expr)
+            has_str_const = any(isinstance(p, ast.Constant) and isinstance(p.value, str) for p in parts)
+            has_non_const = any(not isinstance(p, ast.Constant) for p in parts)
+            if not (has_str_const and has_non_const):
+                return False
+            assembled = "".join(
+                p.value if isinstance(p, ast.Constant) and isinstance(p.value, str) else " _ "
+                for p in parts
+            )
+            return bool(_PY_SQL_TEXT_RE.match(assembled))
+
+        if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Mod):
+            if isinstance(expr.left, ast.Constant) and isinstance(expr.left.value, str):
+                return bool(_PY_SQL_TEXT_RE.match(expr.left.value))
+            return False
+
+        if (
+            isinstance(expr, ast.Call)
+            and isinstance(expr.func, ast.Attribute)
+            and expr.func.attr == "format"
+            and isinstance(expr.func.value, ast.Constant)
+            and isinstance(expr.func.value.value, str)
+            and (expr.args or expr.keywords)
+        ):
+            return bool(_PY_SQL_TEXT_RE.match(expr.func.value.value))
+
+        return False
+
+    findings: list[dict[str, Any]] = []
+    seen: set[tuple[str, int]] = set()
+
+    def _emit(rule_id: str, call: ast.Call) -> None:
+        lineno = getattr(call, "lineno", 1)
+        end_lineno = getattr(call, "end_lineno", lineno) or lineno
+        if (rule_id, lineno) in seen:
+            return
+        span_lines = lines[max(0, lineno - 1) : min(len(lines), end_lineno)]
+        if any(_line_is_suppressed(ln, rule_id) for ln in span_lines):
+            return
+        meta = _SCAN_RULE_BY_ID.get(rule_id)
+        if meta is None:
+            return
+        snippet = lines[lineno - 1].strip()[:120] if 1 <= lineno <= len(lines) else ""
+        seen.add((rule_id, lineno))
+        findings.append(_make_finding(rule_id, meta, rel_posix, lineno, snippet))
+
+    imported_mods = set(module_aliases.values()) | {m for m, _ in func_aliases.values()}
+    has_http_import = any(m.split(".", 1)[0] in ("requests", "httpx") for m in imported_mods)
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            val = node.value
+            if val is None:
+                continue
+            for tgt in targets:
+                if not isinstance(tgt, ast.Attribute):
+                    continue
+                if tgt.attr == "verify" and _is_const_bool(val, False):
+                    parts = _dotted_parts(tgt.value) or []
+                    recv = parts[-1].lower() if parts else ""
+                    if has_http_import or any(
+                        tok in recv for tok in ("session", "sess", "client", "http", "req", "adapter", "transport", "conn")
+                    ):
+                        _emit("SEQ-TLS-001", node)
+                elif tgt.attr == "verify_mode":
+                    if (isinstance(val, ast.Attribute) and val.attr == "CERT_NONE") or (
+                        isinstance(val, ast.Name) and func_aliases.get(val.id) == ("ssl", "CERT_NONE")
+                    ):
+                        _emit("SEQ-TLS-001", node)
+            continue
+
+        if not isinstance(node, ast.Call):
+            continue
+        mod, fn = _resolve_call_target(node.func)
+
+        # SEQ-PY-001: subprocess.*(..., shell=True)
+        if mod == "subprocess" and fn in _SUBPROCESS_FUNCS:
+            if _is_const_bool(_get_kw(node, "shell"), True):
+                _emit("SEQ-PY-001", node)
+
+        # SEQ-PY-002: pickle.load/loads, yaml.load without SafeLoader/CSafeLoader, torch.load without weights_only=True
+        if mod in ("pickle", "_pickle", "cPickle") and fn in ("load", "loads"):
+            _emit("SEQ-PY-002", node)
+        elif mod in ("yaml", "ruamel.yaml") and fn == "load":
+            loader_arg = _get_kw(node, "Loader")
+            if loader_arg is None and len(node.args) >= 2:
+                loader_arg = node.args[1]
+            if not _is_safe_yaml_loader(loader_arg):
+                _emit("SEQ-PY-002", node)
+        elif mod == "torch" and fn == "load":
+            if not _is_const_bool(_get_kw(node, "weights_only"), True):
+                _emit("SEQ-PY-002", node)
+
+        # SEQ-TLS-001: requests.*/httpx.*(..., verify=False) or ssl._create_unverified_context()
+        if mod in ("requests", "httpx", "requests.api") and fn in _HTTP_CLIENT_FUNCS:
+            if _is_const_bool(_get_kw(node, "verify"), False):
+                _emit("SEQ-TLS-001", node)
+        elif mod == "ssl" and fn == "_create_unverified_context":
+            _emit("SEQ-TLS-001", node)
+
+        # SEQ-PY-005: eval()/exec() on non-literal expression (never ast.literal_eval or method calls)
+        if fn in ("eval", "exec") and mod in (None, "builtins"):
+            first_arg = node.args[0] if node.args else (_get_kw(node, "source") or _get_kw(node, "object"))
+            if first_arg is not None and not isinstance(first_arg, ast.Constant):
+                _emit("SEQ-PY-005", node)
+
+        # SEQ-SQL-002: dynamic raw SQL in .execute(...) / .executemany(...) / .exec_driver_sql(...)
+        if isinstance(node.func, ast.Attribute) and node.func.attr in ("execute", "executemany", "exec_driver_sql"):
+            if node.args and _is_dynamic_raw_sql(node.args[0]):
+                _emit("SEQ-SQL-002", node)
+
+    return findings
+
+
+def _strip_line_for_file(line: str, rel_posix: str) -> str:
+    low_name = Path(rel_posix).name.lower()
+    if rel_posix.endswith(".py") or ".env" in low_name:
+        return _strip_py_line_comment(line)
+    allow_hash = rel_posix.endswith((".rb", ".yml", ".yaml", ".properties", ".tf"))
+    return _strip_c_style_line_comment(line, allow_hash=allow_hash)
+
+
+def _graphql_match_is_safe(rel_posix: str, lines: list[str], idx0: int, rule_rx: re.Pattern[str]) -> bool:
+    """Suppress SEQ-GRAPHQL-001 on comments or when gated by NODE_ENV/DEBUG/env on the line or surrounding block."""
+    raw = lines[idx0]
+    if raw.lstrip().startswith(("#", "//", "/*", "*")):
+        return True
+    code_line = _strip_line_for_file(raw, rel_posix)
+    if not rule_rx.search(code_line):
+        return True
+    lo = max(0, idx0 - 6)
+    hi = min(len(lines), idx0 + 3)
+    window_code = "\n".join(_strip_line_for_file(lines[j], rel_posix) for j in range(lo, hi))
+    return bool(_ENV_GUARD_RE.search(window_code))
+
+
+_OAUTH_ALWAYS_UNSAFE_RE = re.compile(
+    r"""\bSESSION_COOKIE_HTTPONLY\s*=\s*False\b"""
+    r"""|["']?\bhttpOnly\b["']?\s*:\s*false\b"""
+    r"""|\bhttponly\s*=\s*False\b"""
+    r"""|["']?\b(?:redirect_uris?|redirectUris?)\b["']?\s*[:=]\s*(?:\[[^\]\n]{0,200}\*[^\]\n]{0,100}\]|["'][^"'\n]{0,150}\*[^"'\n]{0,150}["'])"""
+)
+_OAUTH_COOKIE_CTX_RE = re.compile(r"\b(?:cookie|session|httpOnly|sameSite|maxAge|setCookie|set_cookie)\b", re.I)
+
+
+def _oauth_match_is_safe(rel_posix: str, lines: list[str], idx0: int, rule_rx: re.Pattern[str]) -> bool:
+    """Suppress SEQ-OAUTH-001 on comments, non-cookie `secure: false`, or env-gated `secure: false`."""
+    raw = lines[idx0]
+    if raw.lstrip().startswith(("#", "//", "/*", "*")):
+        return True
+    code_line = _strip_line_for_file(raw, rel_posix)
+    if not rule_rx.search(code_line):
+        return True
+    if _OAUTH_ALWAYS_UNSAFE_RE.search(code_line):
+        return False
+
+    # SESSION_COOKIE_SECURE = False
+    if re.search(r"\bSESSION_COOKIE_SECURE\s*=\s*False\b", code_line):
+        lo = max(0, idx0 - 4)
+        hi = min(len(lines), idx0 + 2)
+        window_code = "\n".join(_strip_line_for_file(lines[j], rel_posix) for j in range(lo, hi))
+        return bool(_ENV_GUARD_RE.search(window_code))
+
+    # `secure: false` — require cookie/session context AND suppress when gated by NODE_ENV/DEBUG
+    lo_guard = max(0, idx0 - 5)
+    hi_guard = min(len(lines), idx0 + 3)
+    guard_code = "\n".join(_strip_line_for_file(lines[j], rel_posix) for j in range(lo_guard, hi_guard))
+    if _ENV_GUARD_RE.search(guard_code):
+        return True
+    lo_ctx = max(0, idx0 - 8)
+    hi_ctx = min(len(lines), idx0 + 9)
+    ctx_code = "\n".join(_strip_line_for_file(lines[j], rel_posix) for j in range(lo_ctx, hi_ctx))
+    return not bool(_OAUTH_COOKIE_CTX_RE.search(ctx_code))
+
+
+_MCP_BIND_RE = re.compile(r"""\bhost\s*[:=]\s*["']0\.0\.0\.0["']|\.(?:listen|bind)\s*\([^)\n]{0,120}["']0\.0\.0\.0["']""")
+_MCP_INLINE_SHELL_RE = re.compile(r"\b(?:spawn|spawnSync|execSync)\s*\([^)\n]{0,200}\bshell\s*:\s*true\b")
+
+
+def _mcp_match_is_safe(rel_posix: str, lines: list[str], idx0: int, rule_rx: re.Pattern[str]) -> bool:
+    """Filter comments, scope 0.0.0.0 bind to mcp/agent files, and require spawn/execSync context for bare `shell: true`."""
+    raw = lines[idx0]
+    if raw.lstrip().startswith(("#", "//", "/*", "*")):
+        return True
+    code_line = _strip_line_for_file(raw, rel_posix)
+    if not rule_rx.search(code_line):
+        return True
+    low_path = rel_posix.lower()
+    if _MCP_BIND_RE.search(code_line):
+        if "mcp" in low_path or "agent" in low_path:
+            return False
+    if _MCP_INLINE_SHELL_RE.search(code_line):
+        return False
+    if re.search(r"\bshell\s*:\s*true\b", code_line):
+        lo = max(0, idx0 - 5)
+        prev_code = "\n".join(_strip_line_for_file(lines[j], rel_posix) for j in range(lo, idx0 + 1))
+        if re.search(r"\b(?:spawn|spawnSync|execSync)\s*\(", prev_code):
+            return False
+    return True
+
+
+_JS_DIRECT_UNSAFE_RE = re.compile(
+    r"(?<![.\w$])eval\s*\(|\bnew\s+Function\s*\(|\bchild_process\.exec(?:Sync)?\s*\(\s*`[^`\n]{0,200}\$\{"
+)
+
+
+def _js_exec_match_is_safe(lines: list[str], idx0: int, rule_rx: re.Pattern[str], file_cache: dict[str, Any]) -> bool:
+    """Filter comments, `function eval(` declarations, and bare `exec(` outside child_process modules."""
     raw = lines[idx0]
     if raw.lstrip().startswith(("//", "/*", "*")):
         return True
-    if not rule_rx.search(_strip_c_style_line_comment(raw)):
+    code_line = _strip_c_style_line_comment(raw)
+    if not rule_rx.search(code_line):
         return True
+    if re.search(r"\bfunction\s+eval\s*\(", code_line):
+        return True
+    if _JS_DIRECT_UNSAFE_RE.search(code_line):
+        return False
+    # Bare exec(`...${...}`) / execSync(`...${...}`): require child_process import/reference in file
     stripped_doc = file_cache.get("c_stripped_doc")
     if stripped_doc is None:
         stripped_doc = _strip_c_style_comments_text("\n".join(lines))
         file_cache["c_stripped_doc"] = stripped_doc
-    return bool(re.search(r"""\bcontentSecurityPolicy\s*:\s*["'`][^"'`]+["'`]""", stripped_doc))
+    return "child_process" not in stripped_doc
+
+
+_PY_LITERAL_EVAL_RE = re.compile(
+    r"""(?:(?<![.\w])|\bbuiltins\.)(?:eval|exec)\s*\(\s*(?:[bBuUrR]?"[^"\n]*"|[bBuUrR]?'[^'\n]*'|\d+(?:\.\d+)?)\s*\)"""
+)
+
+
+def _py_eval_fallback_is_safe(lines: list[str], idx0: int, rule_rx: re.Pattern[str], file_cache: dict[str, Any]) -> bool:
+    """When AST parsed cleanly, defer SEQ-PY-005 to AST; on SyntaxError fallback filter comments/defs/literals."""
+    if file_cache.get("py_ast_parsed"):
+        return True
+    raw = lines[idx0]
+    if raw.lstrip().startswith("#"):
+        return True
+    code_line = _strip_py_line_comment(raw)
+    if not rule_rx.search(code_line):
+        return True
+    if re.search(r"\b(?:def|class)\s+(?:eval|exec)\s*\(", code_line):
+        return True
+    if _PY_LITERAL_EVAL_RE.search(code_line):
+        return True
+    return False
+
+
+def _auth_secret_match_is_safe(rel_posix: str, lines: list[str], idx0: int, rule_rx: re.Pattern[str]) -> bool:
+    """Suppress SEQ-AUTH-002 on comments, `.env.example`/`.env.sample`/`.env.template` placeholders, and UI input-type maps."""
+    low_name = Path(rel_posix).name.lower()
+    if ".env" in low_name and low_name.endswith((".example", ".sample", ".template", ".dist")):
+        return True
+    raw_line = lines[idx0]
+    if raw_line.lstrip().startswith(("#", "//", "/*", "*")):
+        return True
+    code_line = _strip_line_for_file(raw_line, rel_posix)
+    m = rule_rx.search(code_line)
+    if not m:
+        return True
+    # Avoid FP on JS/TS UI form-field type maps like `{ SECRET_KEY: "password" }`
+    if rel_posix.endswith((".js", ".jsx", ".ts", ".tsx")) and re.fullmatch(
+        r"""SECRET_KEY\s*:\s*["']password["']""", m.group(0).strip(), re.I
+    ):
+        lo = max(0, idx0 - 4)
+        hi = min(len(lines), idx0 + 4)
+        ctx = "\n".join(_strip_line_for_file(lines[j], rel_posix) for j in range(lo, hi))
+        if not re.search(r"\b(?:jwt|session|cookie|sign|auth|hmac|crypto|process\.env)\b", ctx, re.I):
+            return True
+    return False
 
 
 def _rule_match_is_safe_context(
@@ -3250,25 +4177,60 @@ def _rule_match_is_safe_context(
 ) -> bool:
     if rule_id == "SEQ-IAC-002":
         return _terraform_cidr_match_is_safe(lines, idx0, file_cache)
+    if rule_id == "SEQ-IAC-003":
+        raw_line = lines[idx0]
+        if raw_line.lstrip().startswith(("#", "//", "/*", "*")):
+            return True
+        return not bool(rule_rx.search(_strip_c_style_line_comment(raw_line, allow_hash=True)))
     if rule_id == "SEQ-JS-001":
         return _js_html_sink_is_safe(lines, idx0, rule_rx)
+    if rule_id == "SEQ-JS-002":
+        return _js_exec_match_is_safe(lines, idx0, rule_rx, file_cache)
     if rule_id == "SEQ-AUTH-001":
         return _auth_csrf_match_is_safe(rel_posix, lines, idx0, rule_rx, file_cache)
+    if rule_id == "SEQ-AUTH-002":
+        return _auth_secret_match_is_safe(rel_posix, lines, idx0, rule_rx)
     if rule_id == "SEQ-MEM-001":
         raw_line = lines[idx0]
         if raw_line.lstrip().startswith(("//", "/*", "*")):
             return True
         if not rule_rx.search(_strip_c_style_line_comment(raw_line)):
             return True
-    if rule_id in ("SEQ-TLS-001", "SEQ-AUTH-002"):
+    if rule_id in ("SEQ-PY-001", "SEQ-PY-002"):
+        raw_line = lines[idx0]
+        if raw_line.lstrip().startswith("#"):
+            return True
+        if not rule_rx.search(_strip_py_line_comment(raw_line)):
+            return True
+    if rule_id == "SEQ-PY-005":
+        return _py_eval_fallback_is_safe(lines, idx0, rule_rx, file_cache)
+    if rule_id == "SEQ-GRAPHQL-001":
+        return _graphql_match_is_safe(rel_posix, lines, idx0, rule_rx)
+    if rule_id == "SEQ-OAUTH-001":
+        return _oauth_match_is_safe(rel_posix, lines, idx0, rule_rx)
+    if rule_id == "SEQ-MCP-001":
+        return _mcp_match_is_safe(rel_posix, lines, idx0, rule_rx)
+    if rule_id == "SEQ-SQL-002":
+        if rel_posix.endswith(".py") and file_cache.get("py_ast_parsed"):
+            return True
         raw_line = lines[idx0]
         if raw_line.lstrip().startswith(("#", "//", "/*", "*")):
             return True
-        code_line = _strip_c_style_line_comment(raw_line, allow_hash=rel_posix.endswith((".py", ".rb", ".yml", ".yaml")))
+        return not bool(rule_rx.search(_strip_line_for_file(raw_line, rel_posix)))
+    if rule_id == "SEQ-XML-001":
+        raw_line = lines[idx0]
+        if raw_line.lstrip().startswith(("#", "//", "/*", "*")):
+            return True
+        return not bool(rule_rx.search(_strip_line_for_file(raw_line, rel_posix)))
+    if rule_id == "SEQ-TLS-001":
+        raw_line = lines[idx0]
+        if raw_line.lstrip().startswith(("#", "//", "/*", "*")):
+            return True
+        code_line = _strip_line_for_file(raw_line, rel_posix)
         if not rule_rx.search(code_line):
             return True
     if rule_id == "SEQ-K8S-002":
-        return _k8s_cap_match_is_safe(lines, idx0)
+        return _k8s_cap_match_is_safe(lines, idx0, rule_rx)
     if rule_id == "SEQ-NEXT-001":
         return _next_svg_match_is_safe(lines, idx0, rule_rx, file_cache)
     return False
@@ -3308,6 +4270,17 @@ def run_static_scan(
         files_scanned += 1
         lines = content.splitlines()
         fname = fpath.name
+        low_fname = fname.lower()
+
+        py_tree = None
+        py_string_spans: list[tuple[int, int, int, int]] = []
+        if fname.endswith(".py"):
+            py_tree = _parse_python_ast(content)
+            if py_tree is not None:
+                py_string_spans = _collect_py_string_spans(py_tree, lines)
+                for f in _scan_python_ast(rel_posix, content, _tree=py_tree):
+                    if rule_enabled(f["rule_id"]):
+                        findings.append(f)
 
         if rel_posix.startswith(".github/workflows/") and rel_posix.endswith((".yml", ".yaml")):
             for f in _scan_workflow_file(rel_posix, lines):
@@ -3315,12 +4288,16 @@ def run_static_scan(
                     findings.append(f)
 
         if fname.endswith((".py", ".js", ".ts", ".mjs", ".cjs")) and rule_enabled("SEQ-CORS-001"):
-            findings.extend(_scan_cors_file(rel_posix, lines))
+            for f in _scan_cors_file(rel_posix, lines):
+                if py_string_spans and _py_line_in_spans(
+                    py_string_spans, f["line"], len(lines[f["line"] - 1]) if 1 <= f["line"] <= len(lines) else 0
+                ):
+                    continue
+                findings.append(f)
 
         if (fname == "Dockerfile" or fname.startswith("Dockerfile.") or fname.endswith(".Dockerfile")) and rule_enabled("SEQ-DOCKER-001"):
             findings.extend(_scan_dockerfile(rel_posix, lines))
 
-        low_fname = fname.lower()
         if (
             fname.endswith((".conf", ".nginx", ".yml", ".yaml", ".json", ".caddyfile"))
             or low_fname == "caddyfile"
@@ -3340,20 +4317,40 @@ def run_static_scan(
         ) and rule_enabled("SEQ-CF-002"):
             findings.extend(_scan_cloudflare_config_file(rel_posix, lines))
 
+        if (
+            fnmatch.fnmatch(low_fname, "requirements*.txt")
+            or low_fname in ("pip.conf", "pip.ini", "package.json")
+        ) and rule_enabled("SEQ-SUPPLY-001"):
+            findings.extend(_scan_supply_chain_file(rel_posix, lines))
+
+        if low_fname.endswith(".sol") and rule_enabled("SEQ-WEB3-002"):
+            findings.extend(_scan_solidity_file(rel_posix, lines))
+
         applicable = [r for r in SCAN_RULES if rule_enabled(r["id"]) and _file_matches_globs(rel_posix, r["globs"])]
-        file_cache: dict[str, Any] = {}
+        file_cache: dict[str, Any] = {"py_ast_parsed": py_tree is not None}
         for rule in applicable:
             rx: re.Pattern[str] = rule["regex"]
+            rid = rule["id"]
             for lineno, line in enumerate(lines, 1):
-                m = rx.search(line)
-                if not m:
-                    continue
-                if _line_is_suppressed(line, rule["id"]):
-                    continue
-                if _rule_match_is_safe_context(rule["id"], rx, rel_posix, lines, lineno - 1, file_cache):
-                    continue
-                snippet = f"matched={redact_secret(m.group(0))}" if rule["redact"] else line.strip()[:120]
-                findings.append(_make_finding(rule["id"], rule, rel_posix, lineno, snippet))
+                for m in rx.finditer(line):
+                    if _line_is_suppressed(line, rid):
+                        break
+                    if py_string_spans and rid != "SEQ-SEC-001" and _py_match_in_spans(py_string_spans, lineno, m.start(), m.end()):
+                        continue
+                    if _rule_match_is_safe_context(rid, rx, rel_posix, lines, lineno - 1, file_cache):
+                        break
+                    snippet = f"matched={redact_secret(m.group(0))}" if rule["redact"] else line.strip()[:120]
+                    findings.append(_make_finding(rid, rule, rel_posix, lineno, snippet))
+                    break
+
+    seen_findings: set[tuple[str, str, int]] = set()
+    deduped_findings: list[dict[str, Any]] = []
+    for f in findings:
+        key = (f["rule_id"], f["file"], f["line"])
+        if key not in seen_findings:
+            seen_findings.add(key)
+            deduped_findings.append(f)
+    findings = deduped_findings
 
     findings.sort(key=lambda f: (SEV_RANK.get(f["severity"], 9), f["file"], f["line"], f["rule_id"]))
     by_sev = {s: sum(1 for f in findings if f["severity"] == s) for s in ("P0", "P1", "P2", "P3")}

@@ -585,6 +585,66 @@ _RULE_FIXTURES: dict[str, tuple[str, str, str, str]] = {
         "Dockerfile",
         "FROM python:3.12-slim\nUSER 10001\nCMD [\"python3\", \"app.py\"]\n",
     ),
+    "SEQ-PY-005": (
+        "calc.py",
+        "result = eval(user_expr)\n",
+        "calc.py",
+        "import ast\nresult = ast.literal_eval(user_expr)\n",
+    ),
+    "SEQ-JS-002": (
+        "run.ts",
+        "const out = new Function('x', body);\n",
+        "run.ts",
+        "import { execFile } from 'child_process';\nexecFile('ls', [dir]);\n",
+    ),
+    "SEQ-GRAPHQL-001": (
+        "graphql.ts",
+        "const srv = new ApolloServer({ typeDefs, introspection: true });\n",
+        "graphql.ts",
+        "const srv = new ApolloServer({ typeDefs, introspection: process.env.NODE_ENV !== 'production' ? true : false });\n",
+    ),
+    "SEQ-IAC-003": (
+        "storage.tf",
+        'resource "aws_db_instance" "db" {\n  storage_encrypted = false\n}\n',
+        "storage.tf",
+        'resource "aws_db_instance" "db" {\n  storage_encrypted = true\n}\n',
+    ),
+    "SEQ-OAUTH-001": (
+        "auth.py",
+        "SESSION_COOKIE_HTTPONLY = False\n",
+        "auth.py",
+        "SESSION_COOKIE_HTTPONLY = True\n",
+    ),
+    "SEQ-MCP-001": (
+        "mcp_server.py",
+        'mcp.run(host="0.0.0.0", port=8000)\n',
+        "mcp_server.py",
+        'mcp.run(host="127.0.0.1", port=8000)\n',
+    ),
+    "SEQ-SUPPLY-001": (
+        "requirements.txt",
+        "--extra-index-url https://pypi.internal.example/simple\nrequests==2.32.3\n",
+        "requirements.txt",
+        "--require-hashes\n--extra-index-url https://pypi.internal.example/simple\nrequests==2.32.3 --hash=sha256:abc\n",
+    ),
+    "SEQ-SQL-002": (
+        "repo.py",
+        'cursor.execute(f"SELECT * FROM users WHERE id = {uid}")\n',
+        "repo.py",
+        'cursor.execute("SELECT * FROM users WHERE id = %s", (uid,))\n',
+    ),
+    "SEQ-XML-001": (
+        "parse.py",
+        "parser = etree.XMLParser(resolve_entities=True)\n",
+        "parse.py",
+        "parser = etree.XMLParser(resolve_entities=False, no_network=True)\n",
+    ),
+    "SEQ-WEB3-002": (
+        "Vault.sol",
+        "contract Vault {\n  function initialize(address admin) external {\n    owner = admin;\n  }\n}\n",
+        "Vault.sol",
+        "contract Vault {\n  function initialize(address admin) external initializer {\n    owner = admin;\n  }\n}\n",
+    ),
 }
 
 
@@ -592,7 +652,7 @@ class TestScanRuleFixtures(unittest.TestCase):
     def test_every_catalog_rule_has_a_matching_and_nonmatching_fixture(self) -> None:
         catalog = cli.get_all_rule_catalog()
         self.assertEqual(set(_RULE_FIXTURES), set(catalog))
-        self.assertEqual(len(catalog), 40)
+        self.assertEqual(len(catalog), 50)
 
     def test_matching_fixture_hits_and_nonmatching_fixture_does_not(self) -> None:
         for rule_id, (match_path, match, safe_path, safe) in _RULE_FIXTURES.items():
