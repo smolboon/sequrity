@@ -11,3 +11,12 @@
   entry: scripts/sequrity_cli.py scan --fail-on P1 --files
   language: script
   types: [text]
+
+- id: sequrity-doctor
+  name: sequrity repository security-setup health check
+  description: Optional manual-stage repository health check (.gitignore, .sequrity.toml, org context, CI/pre-commit setup, and P0/P1 leads).
+  entry: scripts/sequrity_cli.py doctor --strict
+  language: script
+  pass_filenames: false
+  always_run: true
+  stages: [manual]
