@@ -39,6 +39,9 @@ One example → unit test; no history → property test; sequence or overlap →
 
 **Operating Guardrails:** Assess only owned/authorized repos · Never fabricate line numbers, CVEs, or tool outputs · Zero speculative hedging (`"could potentially"`) · Confirm before dropping DB tables, rotating live keys, or breaking active sessions · Preserve passing tests.
 
+**1-Command CLI Fast Path:** Run `sequrity harden . --budget small` (or `--pr`) for a `<=24K`-token tailored bundle + recon leads, or `sequrity report . -o security-report.html` for an offline posture dashboard.
+**Team Defaults & Legacy Adoption:** Commit `.sequrity.toml` (`--with-config`) to share `org_tier`/`budget`/`fail_on` (base-ref read in PRs), and adopt legacy repos via `scan . --save-baseline .sequrity-baseline.json` + `--baseline` to gate *new* findings only.
+
 ---
 
 ## 2. The 15 Non-Negotiable Code Invariants (60-Second Pre-Ship Check)
