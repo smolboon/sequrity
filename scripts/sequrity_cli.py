@@ -129,6 +129,8 @@ SKIP_FILES = {
     "poetry.lock",
     "go.sum",
     "composer.lock",
+    ".sequrity-baseline.json",
+    "test_baseline_and_report.py",
 }
 # Narrative files of this playbook suite. Profile skips their contents only when
 # the tree is a suite checkout (sequrity.md beside scripts/sequrity_cli.py).
@@ -3407,7 +3409,8 @@ def _blocking_findings(scan_result: dict[str, Any], fail_on: str | None) -> bool
     if not fail_on or fail_on == "none":
         return False
     thresh = SEV_RANK[fail_on]
-    return any(SEV_RANK.get(f["severity"], 9) <= thresh for f in scan_result["findings"])
+    active = scan_result["new_findings"] if "baseline" in scan_result else scan_result["findings"]
+    return any(SEV_RANK.get(f["severity"], 9) <= thresh for f in active)
 
 
 def classify_scan_outcome(
@@ -3438,6 +3441,29 @@ def _verdict_label(outcome: str, fail_on: str | None, has_findings: bool) -> str
 
 
 def _finding_table(scan_result: dict[str, Any]) -> list[str]:
+    if "baseline" in scan_result:
+        b = scan_result["baseline"]
+        nsev = b["new_by_severity"]
+        rows = [
+            "",
+            f"> **{b['new_count']}** new, **{b['baselined_count']}** baselined, **{b['resolved_count']}** resolved static lead(s) "
+            f"across `{scan_result['files_scanned']}` files "
+            f"(new: `P0={nsev['P0']}`, `P1={nsev['P1']}`, `P2={nsev['P2']}`; total={scan_result['total_findings']}). "
+            f"Verify via `§2.3` 7-Question Gate. All secret values are pre-redacted.",
+            "",
+            "| Status | Sev | Rule | Location | Module | CWE | Summary / Redacted Evidence |",
+            "|---|---|---|---|---|---|---|",
+        ]
+        ordered = list(scan_result.get("new_findings") or []) + list(scan_result.get("baselined_findings") or [])
+        for finding in ordered[:50]:
+            evidence = finding["snippet"].replace("|", "\\|").replace("`", "'").replace("\r", " ").replace("\n", " ")
+            safe_file = str(finding["file"]).replace("|", "\\|").replace("`", "'").replace("\r", " ").replace("\n", " ")
+            st_label = "**NEW**" if finding.get("baseline_state") == "new" else "baselined"
+            rows.append(
+                f"| {st_label} | **{finding['severity']}** | `{finding['rule_id']}` | `{safe_file}:{finding['line']}` | "
+                f"`§{finding['module']}` | `{finding['cwe']}` | {finding['title']} (`{evidence}`) |"
+            )
+        return rows
     rows = [
         "",
         f"> **{scan_result['total_findings']}** deterministic static lead(s) across `{scan_result['files_scanned']}` files "
@@ -3475,7 +3501,7 @@ def findings_to_sarif(scan_result: dict[str, Any]) -> dict[str, Any]:
     results = []
     for f in scan_result["findings"]:
         level = "error" if f["severity"] in ("P0", "P1") else "warning"
-        results.append({
+        sarif_item: dict[str, Any] = {
             "ruleId": f["rule_id"],
             "level": level,
             "message": {
@@ -3495,7 +3521,12 @@ def findings_to_sarif(scan_result: dict[str, Any]) -> dict[str, Any]:
                 "sequrity_module": f["module"],
                 "controls": f["controls"],
             },
-        })
+        }
+        if "baseline_state" in f:
+            sarif_item["baselineState"] = f["baseline_state"]
+        if "fingerprint" in f:
+            sarif_item["partialFingerprints"] = {"sequrity/v1": f["fingerprint"]}
+        results.append(sarif_item)
 
     run: dict[str, Any] = {
         "tool": {
@@ -3508,6 +3539,17 @@ def findings_to_sarif(scan_result: dict[str, Any]) -> dict[str, Any]:
         },
         "results": results,
     }
+    if "baseline" in scan_result:
+        b = scan_result["baseline"]
+        run["properties"] = {
+            "baseline": {
+                "path": b["path"],
+                "source": b["source"],
+                "new_count": b["new_count"],
+                "baselined_count": b["baselined_count"],
+                "resolved_count": b["resolved_count"],
+            }
+        }
     if scan_result.get("outcome") == "inconclusive":
         detail = scan_result.get("outcome_detail") or INCONCLUSIVE_ZERO_FILES
         run["invocations"] = [
@@ -3541,7 +3583,8 @@ def format_scan_markdown(scan_result: dict[str, Any], *, fail_on: str | None = N
             fail_on=fail_on_norm,
             preset_detail=detail,
         )
-    label = _verdict_label(outcome, fail_on_norm, bool(scan_result["findings"]))
+    has_active = bool(scan_result.get("new_findings")) if "baseline" in scan_result else bool(scan_result["findings"])
+    label = _verdict_label(outcome, fail_on_norm, has_active)
     if outcome == "inconclusive":
         banner = detail or INCONCLUSIVE_ZERO_FILES
         rows = [
@@ -3553,6 +3596,14 @@ def format_scan_markdown(scan_result: dict[str, Any], *, fail_on: str | None = N
             rows.extend(_finding_table(scan_result))
         return "\n".join(rows)
     if not scan_result["findings"]:
+        if "baseline" in scan_result:
+            b = scan_result["baseline"]
+            return (
+                f"## `sequrity` Static Pre-Scan — `{label}`\n\n"
+                f"> **0** new, **0** baselined, **{b['resolved_count']}** resolved static lead(s) "
+                f"across `{scan_result['files_scanned']}` scanned file(s). "
+                f"Proceed with manual/LLM authZ, tenant-isolation, and business-logic review."
+            )
         return (
             f"## `sequrity` Static Pre-Scan — `{label}`\n\n"
             f"> Zero high-confidence P0–P2 static leads detected across `{scan_result['files_scanned']}` scanned file(s). "
@@ -4302,18 +4353,60 @@ def cmd_scan(args: argparse.Namespace) -> int:
     exclude_tests = args.exclude_tests if args.exclude_tests is not None else bool(cfg_scan.get("exclude_tests", False))
     cli_ignore = set(_parse_csv_arg(args.ignore_rules))
     cfg_ignore = set(cfg_scan.get("ignore_rules", [])) if not args.only_rules else set()
+    only_rules_set = set(_parse_csv_arg(args.only_rules))
+
+    baseline_info: dict[str, Any] | None = None
+    baseline_arg = getattr(args, "baseline", None)
+    if baseline_arg:
+        try:
+            baseline_info = load_baseline_file(
+                repo,
+                baseline_arg,
+                pr_mode=pr_mode,
+                git_base_ref=base_ref_for_cfg,
+            )
+        except _SafeInputError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+        for w in baseline_info["warnings"]:
+            print(f"WARNING: {w}", file=sys.stderr)
 
     result = run_static_scan(
         repo,
         only_files=only_files,
         exclude_tests=exclude_tests,
         ignore_rules=cli_ignore | cfg_ignore,
-        only_rules=set(_parse_csv_arg(args.only_rules)),
+        only_rules=only_rules_set,
     )
+
+    save_baseline_arg = getattr(args, "save_baseline", None)
+    if save_baseline_arg:
+        try:
+            saved_doc = save_baseline_file(result, save_baseline_arg, repo_path=repo)
+        except _SafeInputError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+        print(
+            f"[sequrity] saved baseline ({len(saved_doc['entries'])} entries) to {save_baseline_arg}",
+            file=sys.stderr,
+        )
+
+    if baseline_info is not None:
+        apply_baseline_to_scan_result(
+            result,
+            baseline_info,
+            only_files=only_files,
+            exclude_tests=exclude_tests,
+            ignore_rules=cli_ignore | cfg_ignore,
+            only_rules=only_rules_set,
+            repo_path=repo,
+        )
+
     outcome, detail = _attach_scan_outcome(
         result, self_diff=self_diff, fail_on=fail_on, preset_detail=preset_detail,
     )
-    label = _verdict_label(outcome, fail_on, bool(result["findings"]))
+    has_active = bool(result["new_findings"]) if "baseline" in result else bool(result["findings"])
+    label = _verdict_label(outcome, fail_on, has_active)
     if args.format == "sarif":
         payload = json.dumps(findings_to_sarif(result), indent=2) + "\n"
     elif args.format == "json":
@@ -4321,18 +4414,39 @@ def cmd_scan(args: argparse.Namespace) -> int:
     elif args.format == "markdown":
         payload = format_scan_markdown(result, fail_on=fail_on) + "\n"
     else:
-        lines = [
-            f"sequrity scan: {result['target_name']} | files={result['files_scanned']} | "
-            f"findings={result['total_findings']} (P0={result['by_severity']['P0']}, "
-            f"P1={result['by_severity']['P1']}, P2={result['by_severity']['P2']}) | outcome={label}"
-        ]
-        if outcome == "inconclusive" and detail:
-            lines.append(detail)
-        for finding in result["findings"]:
-            lines.append(
-                f"  [{finding['severity']}] {finding['file']}:{finding['line']}  {finding['rule_id']} "
-                f"(§{finding['module']} / {finding['cwe']}) {finding['title']} :: {finding['snippet']}"
-            )
+        if "baseline" in result:
+            b = result["baseline"]
+            nsev = b["new_by_severity"]
+            lines = [
+                f"sequrity scan: {result['target_name']} | files={result['files_scanned']} | "
+                f"findings={result['total_findings']} (new={b['new_count']}, baselined={b['baselined_count']}, "
+                f"resolved={b['resolved_count']} | new: P0={nsev['P0']}, P1={nsev['P1']}, P2={nsev['P2']}) | outcome={label}"
+            ]
+            if outcome == "inconclusive" and detail:
+                lines.append(detail)
+            for finding in result["new_findings"]:
+                lines.append(
+                    f"  [NEW] [{finding['severity']}] {finding['file']}:{finding['line']}  {finding['rule_id']} "
+                    f"(§{finding['module']} / {finding['cwe']}) {finding['title']} :: {finding['snippet']}"
+                )
+            for finding in result["baselined_findings"]:
+                lines.append(
+                    f"  [BASELINED] [{finding['severity']}] {finding['file']}:{finding['line']}  {finding['rule_id']} "
+                    f"(§{finding['module']} / {finding['cwe']}) {finding['title']} :: {finding['snippet']}"
+                )
+        else:
+            lines = [
+                f"sequrity scan: {result['target_name']} | files={result['files_scanned']} | "
+                f"findings={result['total_findings']} (P0={result['by_severity']['P0']}, "
+                f"P1={result['by_severity']['P1']}, P2={result['by_severity']['P2']}) | outcome={label}"
+            ]
+            if outcome == "inconclusive" and detail:
+                lines.append(detail)
+            for finding in result["findings"]:
+                lines.append(
+                    f"  [{finding['severity']}] {finding['file']}:{finding['line']}  {finding['rule_id']} "
+                    f"(§{finding['module']} / {finding['cwe']}) {finding['title']} :: {finding['snippet']}"
+                )
         payload = "\n".join(lines) + "\n"
 
     if args.out:
@@ -4970,6 +5084,9 @@ def format_harden_text(report: dict[str, Any]) -> str:
         f"  {verb}: {report['bundle_path']} — {report['bundle_kb']:.1f} KB "
         f"(~{report['bundle_tokens']:,} tok, -{report['context_reduction_pct']:.1f}% vs full sequrity.md)"
     )
+    if report.get("report_path"):
+        rverb = "Dry-run HTML report preview" if report["dry_run"] else "HTML report written"
+        lines.append(f"  {rverb}: {report['report_path']}")
     if report["warnings"]:
         lines.append("")
         lines.append("Warnings:")
@@ -5019,12 +5136,36 @@ def cmd_harden(args: argparse.Namespace) -> int:
     budget = args.budget or cfg["project"].get("budget") or "medium"
     cfg_scan = cfg.get("scan", {})
 
+    baseline_info: dict[str, Any] | None = None
+    baseline_arg = getattr(args, "baseline", None)
+    if baseline_arg:
+        try:
+            baseline_info = load_baseline_file(
+                repo,
+                baseline_arg,
+                pr_mode=pr_mode,
+                git_base_ref=base_ref,
+            )
+        except _SafeInputError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+        warnings.extend(baseline_info["warnings"])
+
     scan_res = run_static_scan(
         repo,
         only_files=changed_files,
         exclude_tests=bool(cfg_scan.get("exclude_tests", False)),
         ignore_rules=set(cfg_scan.get("ignore_rules", [])),
     )
+    if baseline_info is not None:
+        apply_baseline_to_scan_result(
+            scan_res,
+            baseline_info,
+            only_files=changed_files,
+            exclude_tests=bool(cfg_scan.get("exclude_tests", False)),
+            ignore_rules=set(cfg_scan.get("ignore_rules", [])),
+            repo_path=repo,
+        )
     if pr_mode:
         outcome, detail = classify_scan_outcome(
             scan_res, self_diff=self_diff, fail_on=None, preset_detail=preset_detail,
@@ -5092,7 +5233,43 @@ def cmd_harden(args: argparse.Namespace) -> int:
 
     default_out = "pr-sequrity-bundle.md" if pr_mode else "sequrity-bundle.md"
     out_path = Path(args.out) if args.out else (repo / default_out)
+    report_arg = getattr(args, "report", None)
+    report_out_path: Path | None = None
+    if report_arg is not None:
+        report_out_path = (repo / "security-report.html") if report_arg == _DEFAULT_REPORT_SENTINEL else Path(report_arg)
     workspace_actions: list[str] = []
+
+    try:
+        shown_bundle = out_path.resolve().relative_to(repo).as_posix()
+    except Exception:
+        shown_bundle = str(out_path)
+
+    llm_prompt = (
+        f"Read `{shown_bundle}` and run the active Prompt on this {'PR diff' if pr_mode else 'repository'}: "
+        "verify each lead via §2.3, fix root causes in Wave order, and lock regressions with tests."
+    )
+
+    html_report_content: str | None = None
+    if report_out_path is not None:
+        doctor_res = doctor_repo(repo, org_tier=org_tier, jurisdictions=jurisdictions)
+        html_report_data = _assemble_report_data(
+            repo=repo,
+            org_tier=org_tier,
+            jurisdictions=jurisdictions,
+            doctor=doctor_res,
+            profile=profile,
+            advise=advise_report,
+            fw_info=fw_info,
+            scan_res=scan_res,
+            fail_on=normalize_fail_on(cfg_scan.get("fail_on"), default="P1"),
+            modules=modules,
+            full_bytes=full_bytes,
+            bundle_bytes=b_bytes,
+            llm_prompt=llm_prompt,
+            warnings=warnings,
+            pr_mode=pr_mode,
+        )
+        html_report_content = render_html_report(html_report_data)
 
     if not args.dry_run:
         try:
@@ -5129,26 +5306,35 @@ def cmd_harden(args: argparse.Namespace) -> int:
                     force=args.force,
                 )
                 workspace_actions.append(f"{PROJECT_CONFIG_FILE} ({st})")
-            if out_path.is_symlink():
-                raise _SafeInputError(f"output path {str(out_path)!r} is a symlink; refusing to overwrite")
-            out_path.parent.mkdir(parents=True, exist_ok=True)
-            out_path.write_text(final_bundle, encoding="utf-8")
+            _atomic_write_text_safely(
+                out_path,
+                final_bundle,
+                repo_root=repo,
+                label="output path",
+            )
+            if report_out_path is not None and html_report_content is not None:
+                _atomic_write_text_safely(
+                    report_out_path,
+                    html_report_content,
+                    repo_root=repo,
+                    label="HTML report",
+                )
         except _SafeInputError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return EXIT_USAGE
     else:
         workspace_actions.append("dry-run (no files modified)")
 
-    try:
-        shown_bundle = out_path.resolve().relative_to(repo).as_posix()
-    except Exception:
-        shown_bundle = str(out_path)
+    shown_report: str | None = None
+    if report_out_path is not None:
+        try:
+            shown_report = report_out_path.resolve().relative_to(repo).as_posix()
+        except Exception:
+            shown_report = str(report_out_path)
+        if not args.dry_run:
+            workspace_actions.append(f"{shown_report} (wrote HTML report)")
 
-    llm_prompt = (
-        f"Read `{shown_bundle}` and run the active Prompt on this {'PR diff' if pr_mode else 'repository'}: "
-        "verify each lead via §2.3, fix root causes in Wave order, and lock regressions with tests."
-    )
-    report = {
+    report: dict[str, Any] = {
         "target_name": repo.name,
         "repo": str(repo),
         "pr_mode": pr_mode,
@@ -5173,10 +5359,1478 @@ def cmd_harden(args: argparse.Namespace) -> int:
         "warnings": warnings,
         "llm_prompt": llm_prompt,
     }
+    if "baseline" in scan_res:
+        report["baseline"] = scan_res["baseline"]
+    if shown_report is not None:
+        report["report_path"] = shown_report
     if args.json:
         print(json.dumps(report, indent=2))
     else:
         sys.stdout.write(format_harden_text(report))
+    return EXIT_PASS
+
+
+# ---------------------------------------------------------------------------
+# Fingerprint-Based Legacy Baseline & Zero-Dependency HTML Security Dashboard
+# ---------------------------------------------------------------------------
+import hashlib  # noqa: E402
+import html  # noqa: E402
+
+BASELINE_SCHEMA_VERSION = 1
+MAX_BASELINE_BYTES = MAX_SCAN_BYTES
+_DEFAULT_REPORT_SENTINEL = "__SEQURITY_DEFAULT_REPORT__"
+
+
+def _redact_snippet_secrets(text: str) -> str:
+    """Defensively redact any high-signal secret or weak hardcoded signing key in a snippet."""
+    if not text:
+        return ""
+    cleaned = str(text)
+    for rule in SCAN_RULES:
+        if rule.get("redact"):
+            cleaned = rule["regex"].sub(lambda m: redact_secret(m.group(0)), cleaned)
+    return cleaned
+
+
+def _normalize_snippet(snippet: str) -> str:
+    """Redact secrets, trim edges, and collapse internal whitespace for line-shift-immune hashing."""
+    return " ".join(_redact_snippet_secrets(snippet).split())
+
+
+def compute_finding_fingerprint(finding: dict[str, Any]) -> str:
+    """Deterministic 16-hex finding fingerprint immune to line-number shifts."""
+    rule_id = str(finding.get("rule_id") or "")
+    file_path = str(finding.get("file") or "")
+    norm_snippet = _normalize_snippet(str(finding.get("snippet") or ""))
+    payload = f"{rule_id}|{file_path}|{norm_snippet}".encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
+
+
+def _is_path_inside_repo(target: Path, repo_root: Path) -> tuple[bool, str | None]:
+    """Return (inside_repo, rel_posix_or_none) based on lexical and ancestor containment."""
+    root_real = repo_root.resolve()
+    raw_abs = target if target.is_absolute() else (Path.cwd() / target)
+    for anc in (raw_abs, *raw_abs.parents):
+        try:
+            if anc.exists() and anc.resolve() == root_real:
+                if anc == raw_abs:
+                    return True, ""
+                return True, raw_abs.relative_to(anc).as_posix()
+        except OSError:
+            continue
+    abs_repo = Path(os.path.abspath(str(repo_root)))
+    abs_target = Path(os.path.abspath(str(target)))
+    if abs_target == abs_repo:
+        return True, ""
+    if abs_repo in abs_target.parents:
+        return True, abs_target.relative_to(abs_repo).as_posix()
+    if root_real in abs_target.parents:
+        return True, abs_target.relative_to(root_real).as_posix()
+    return False, None
+
+
+def _verify_no_repo_symlink_segments(root_real: Path, rel_posix: str, label: str) -> None:
+    """Reject symlinks on every existing segment inside root_real and verify no escape."""
+    cur = root_real
+    parts = [p for p in Path(rel_posix).parts if p not in ("", ".")]
+    for seg in parts:
+        if seg == "..":
+            raise _SafeInputError(f"{label} escapes repository directory")
+        cur = cur / seg
+        try:
+            st = os.lstat(str(cur))
+        except OSError as exc:
+            if exc.errno == errno.ENOENT:
+                break
+            raise _SafeInputError(f"{label} could not be inspected: {exc.strerror or exc}") from exc
+        if stat.S_ISLNK(st.st_mode):
+            raise _SafeInputError(f"{label} traverses or targets a symlink; refusing")
+
+
+def _atomic_write_text_safely(
+    target: Path,
+    content: str,
+    *,
+    repo_root: Path | None = None,
+    label: str = "output file",
+) -> None:
+    """Atomically write UTF-8 text to target, strictly refusing symlink targets and repo escapes."""
+    if target.is_symlink():
+        raise _SafeInputError(f"{label} {str(target)!r} is a symlink; refusing to overwrite")
+    if target.exists() and target.is_dir():
+        raise _SafeInputError(f"{label} {str(target)!r} is a directory; expected a file path")
+
+    if repo_root is not None:
+        root_real = repo_root.resolve()
+        inside, rel_posix = _is_path_inside_repo(target, root_real)
+        if inside and rel_posix:
+            _verify_no_repo_symlink_segments(root_real, rel_posix, f"{label} {str(target)!r}")
+            anc = target.parent
+            while not (anc.exists() or anc.is_symlink()) and anc != anc.parent:
+                anc = anc.parent
+            try:
+                anc.resolve().relative_to(root_real)
+            except Exception as exc:
+                raise _SafeInputError(f"{label} {str(target)!r} escapes repository directory") from exc
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.parent.resolve().relative_to(root_real)
+            except Exception as exc:
+                raise _SafeInputError(f"{label} {str(target)!r} escapes repository directory") from exc
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        target.parent.mkdir(parents=True, exist_ok=True)
+
+    if target.is_symlink():
+        raise _SafeInputError(f"{label} {str(target)!r} is a symlink; refusing to overwrite")
+
+    raw_bytes = content.encode("utf-8")
+    no_follow = getattr(os, "O_NOFOLLOW", 0)
+    tmp_path: Path | None = None
+    fd = -1
+    pid = os.getpid()
+    for attempt in range(64):
+        cand = target.parent / f".{target.name}.{pid}.{attempt}.tmp"
+        try:
+            fd = os.open(str(cand), os.O_WRONLY | os.O_CREAT | os.O_EXCL | no_follow, 0o666)
+            tmp_path = cand
+            break
+        except FileExistsError:
+            continue
+        except OSError as exc:
+            raise _SafeInputError(f"cannot create temporary file for {label} {str(target)!r}: {exc.strerror or exc}") from exc
+    if fd < 0 or tmp_path is None:
+        raise _SafeInputError(f"failed to allocate temporary file for {label} {str(target)!r}")
+
+    try:
+        try:
+            view = memoryview(raw_bytes)
+            written = 0
+            while written < len(raw_bytes):
+                n = os.write(fd, view[written:])
+                if n <= 0:
+                    raise OSError("short write")
+                written += n
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        if target.is_symlink():
+            raise _SafeInputError(f"{label} {str(target)!r} became a symlink; refusing to overwrite")
+        os.replace(str(tmp_path), str(target))
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def build_baseline_document(scan_result: dict[str, Any]) -> dict[str, Any]:
+    """Build a deterministic, secret-redacted baseline JSON document from a scan result."""
+    by_fp: dict[str, dict[str, Any]] = {}
+    for finding in scan_result.get("findings") or []:
+        fp = compute_finding_fingerprint(finding)
+        if fp in by_fp:
+            continue
+        by_fp[fp] = {
+            "fingerprint": fp,
+            "rule_id": str(finding["rule_id"]),
+            "file": str(finding["file"]),
+            "severity": str(finding["severity"]),
+            "line": int(finding["line"]),
+            "snippet": _normalize_snippet(str(finding.get("snippet") or ""))[:120],
+        }
+    entries = sorted(by_fp.values(), key=lambda e: (e["file"], e["rule_id"], e["fingerprint"]))
+    return {
+        "schema_version": BASELINE_SCHEMA_VERSION,
+        "tool": "sequrity",
+        "cli_version": CLI_VERSION,
+        "generated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d"),
+        "entries": entries,
+    }
+
+
+def save_baseline_file(
+    scan_result: dict[str, Any],
+    baseline_path: str | Path,
+    *,
+    repo_path: Path | None = None,
+) -> dict[str, Any]:
+    """Atomically write a deterministic redacted baseline JSON file, refusing symlink targets."""
+    doc = build_baseline_document(scan_result)
+    target = Path(baseline_path)
+    _atomic_write_text_safely(
+        target,
+        json.dumps(doc, indent=2) + "\n",
+        repo_root=repo_path,
+        label="baseline file",
+    )
+    return doc
+
+
+def _parse_baseline_json(raw_text: str, label: str) -> list[dict[str, Any]]:
+    try:
+        doc = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise _SafeInputError(f"invalid baseline JSON in {label}: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise _SafeInputError(f"baseline {label} must be a JSON object")
+    if doc.get("schema_version") != BASELINE_SCHEMA_VERSION:
+        raise _SafeInputError(
+            f"baseline {label} unsupported schema_version={doc.get('schema_version')!r} (expected {BASELINE_SCHEMA_VERSION})"
+        )
+    raw_entries = doc.get("entries")
+    if not isinstance(raw_entries, list):
+        raise _SafeInputError(f"baseline {label} 'entries' must be a list")
+    entries: list[dict[str, Any]] = []
+    seen_fps: set[str] = set()
+    for idx, item in enumerate(raw_entries):
+        if not isinstance(item, dict):
+            raise _SafeInputError(f"baseline {label} entries[{idx}] must be an object")
+        fp = item.get("fingerprint")
+        rule_id = item.get("rule_id")
+        fpath = item.get("file")
+        if not isinstance(fp, str) or not fp.strip():
+            raise _SafeInputError(f"baseline {label} entries[{idx}] missing valid 'fingerprint'")
+        if not isinstance(rule_id, str) or not rule_id.strip():
+            raise _SafeInputError(f"baseline {label} entries[{idx}] missing valid 'rule_id'")
+        if not isinstance(fpath, str) or not fpath.strip():
+            raise _SafeInputError(f"baseline {label} entries[{idx}] missing valid 'file'")
+        fp_clean = fp.strip()
+        if fp_clean in seen_fps:
+            continue
+        seen_fps.add(fp_clean)
+        entries.append({
+            "fingerprint": fp_clean,
+            "rule_id": rule_id.strip().upper(),
+            "file": fpath.strip(),
+            "severity": str(item.get("severity") or ""),
+            "line": int(item["line"]) if isinstance(item.get("line"), int) and not isinstance(item.get("line"), bool) else 0,
+            "snippet": _normalize_snippet(str(item.get("snippet") or ""))[:120],
+        })
+    return entries
+
+
+def _read_regular_file_strict(file_path: Path, max_bytes: int, label: str) -> str:
+    """Read a regular UTF-8 file strictly without following symlinks, enforcing max_bytes."""
+    try:
+        fd = _open_regular_nofollow(file_path, label)
+    except OSError as exc:
+        if exc.errno == errno.ENOENT:
+            raise _SafeInputError(f"{label} not found") from exc
+        raise _SafeInputError(f"cannot read {label}: {exc.strerror or exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if st.st_size > max_bytes:
+            raise _SafeInputError(f"{label} exceeds {max_bytes} byte limit")
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            buf = os.read(fd, 65536)
+            if not buf:
+                break
+            total += len(buf)
+            if total > max_bytes:
+                raise _SafeInputError(f"{label} exceeds {max_bytes} byte limit")
+            chunks.append(buf)
+    finally:
+        os.close(fd)
+    raw = b"".join(chunks)
+    if b"\x00" in raw[:4096]:
+        raise _SafeInputError(f"{label} appears to be binary")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _SafeInputError(f"{label} is not valid UTF-8") from exc
+
+
+def _resolve_baseline_location(
+    root: Path,
+    baseline_path: str | Path,
+    *,
+    pr_mode: bool,
+    git_base_ref: str | None,
+) -> tuple[Path, bool, str | None]:
+    """Resolve baseline path and determine whether it lives inside the repository."""
+    raw_p = Path(baseline_path)
+    if raw_p.is_absolute():
+        inside, rel_posix = _is_path_inside_repo(raw_p, root)
+        return raw_p, inside, rel_posix
+
+    # Relative path: check if CWD-relative lands inside repo first.
+    inside_cwd, rel_cwd = _is_path_inside_repo(raw_p, root)
+    if inside_cwd and rel_cwd:
+        return raw_p, True, rel_cwd
+
+    # If CWD-relative does not exist outside repo (or exists inside repo), treat safe relative path as repo-relative.
+    cand_in_repo = root / raw_p
+    inside_repo_cand, rel_in_repo = _is_path_inside_repo(cand_in_repo, root)
+    if inside_repo_cand and rel_in_repo:
+        if cand_in_repo.exists() or cand_in_repo.is_symlink():
+            return cand_in_repo, True, rel_in_repo
+        if pr_mode and git_base_ref and _git_show_file(root, git_base_ref, rel_in_repo, max_bytes=MAX_BASELINE_BYTES) is not None:
+            return cand_in_repo, True, rel_in_repo
+        if not (raw_p.exists() or raw_p.is_symlink()):
+            return cand_in_repo, True, rel_in_repo
+
+    return raw_p, False, None
+
+
+def load_baseline_file(
+    repo_path: Path,
+    baseline_path: str | Path,
+    *,
+    pr_mode: bool = False,
+    git_base_ref: str | None = None,
+) -> dict[str, Any]:
+    """Load a baseline JSON safely; strictly loads from git base ref in PR mode for in-repo baselines."""
+    root = repo_path.resolve()
+    target, inside_repo, rel_in_repo = _resolve_baseline_location(
+        root, baseline_path, pr_mode=pr_mode, git_base_ref=git_base_ref,
+    )
+    display_path = rel_in_repo if (inside_repo and rel_in_repo) else str(baseline_path)
+    warnings: list[str] = []
+
+    if inside_repo and rel_in_repo and pr_mode:
+        wt_path = root / rel_in_repo
+        wt_exists = wt_path.exists() or wt_path.is_symlink()
+        if git_base_ref and git_base_ref != "--staged":
+            base_text = _git_show_file(root, git_base_ref, rel_in_repo, max_bytes=MAX_BASELINE_BYTES)
+            if base_text is not None:
+                if wt_path.is_symlink():
+                    warnings.append(
+                        f"Baseline {rel_in_repo} is a symlink on PR head; loaded base-ref copy from {git_base_ref}."
+                    )
+                elif wt_path.is_file():
+                    wt_body = _read_safe_text_limited(wt_path, MAX_BASELINE_BYTES, nofollow=True)
+                    if wt_body is None or wt_body != base_text:
+                        warnings.append(
+                            f"Baseline {rel_in_repo} modified on PR head; loaded base-ref copy from {git_base_ref} to prevent baseline tampering."
+                        )
+                entries = _parse_baseline_json(base_text, f"{rel_in_repo}@{git_base_ref}")
+                return {
+                    "path": display_path,
+                    "rel_in_repo": rel_in_repo,
+                    "source": f"git:{git_base_ref}",
+                    "entries": entries,
+                    "fingerprints": {e["fingerprint"] for e in entries},
+                    "warnings": warnings,
+                }
+            if wt_exists:
+                warnings.append(
+                    f"Baseline {rel_in_repo} exists only on PR head (not at base ref {git_base_ref}); "
+                    "ignored in PR mode to prevent baseline tampering."
+                )
+                return {
+                    "path": display_path,
+                    "rel_in_repo": rel_in_repo,
+                    "source": "ignored:pr-head-only",
+                    "entries": [],
+                    "fingerprints": set(),
+                    "warnings": warnings,
+                }
+            raise _SafeInputError(f"baseline file {display_path!r} not found at base ref {git_base_ref!r} or working tree")
+        if wt_exists:
+            warnings.append(
+                f"Baseline {rel_in_repo} ignored in PR mode without a resolved base ref to prevent baseline tampering."
+            )
+            return {
+                "path": display_path,
+                "rel_in_repo": rel_in_repo,
+                "source": "ignored:no-base-ref",
+                "entries": [],
+                "fingerprints": set(),
+                "warnings": warnings,
+            }
+        raise _SafeInputError(f"baseline file {display_path!r} not found")
+
+    if inside_repo and rel_in_repo:
+        _verify_no_repo_symlink_segments(root, rel_in_repo, f"baseline {display_path!r}")
+        if not (target.exists() or target.is_symlink()):
+            raise _SafeInputError(f"baseline file {display_path!r} not found")
+        try:
+            resolved = target.resolve(strict=True)
+            resolved.relative_to(root)
+        except Exception as exc:
+            raise _SafeInputError(f"baseline {display_path!r} escapes repository directory") from exc
+        raw_text = _read_regular_file_strict(target, MAX_BASELINE_BYTES, f"baseline {display_path!r}")
+        source = "working-tree"
+    else:
+        raw_text = _read_regular_file_strict(target, MAX_BASELINE_BYTES, f"baseline {display_path!r}")
+        source = "external"
+
+    entries = _parse_baseline_json(raw_text, display_path)
+    return {
+        "path": display_path,
+        "rel_in_repo": rel_in_repo,
+        "source": source,
+        "entries": entries,
+        "fingerprints": {e["fingerprint"] for e in entries},
+        "warnings": warnings,
+    }
+
+
+def _normalize_scoped_rel_paths(only_files: list[str], repo_path: Path | None) -> set[str]:
+    root = repo_path.resolve() if repo_path is not None else None
+    scoped: set[str] = set()
+    for raw_rel in only_files:
+        cleaned = raw_rel.strip()
+        if not cleaned:
+            continue
+        cand = Path(cleaned)
+        if cand.is_absolute() and root is not None:
+            try:
+                rel = cand.resolve().relative_to(root).as_posix()
+            except Exception:
+                continue
+        else:
+            rel = cleaned
+            while rel.startswith("./"):
+                rel = rel[2:]
+            rel = Path(rel).as_posix()
+        if rel:
+            scoped.add(rel)
+    return scoped
+
+
+def apply_baseline_to_scan_result(
+    scan_result: dict[str, Any],
+    baseline_info: dict[str, Any],
+    *,
+    only_files: list[str] | None = None,
+    exclude_tests: bool = False,
+    ignore_rules: set[str] | None = None,
+    only_rules: set[str] | None = None,
+    repo_path: Path | None = None,
+) -> dict[str, Any]:
+    """Partition scan findings into new vs baselined and compute resolved baseline entries in scope."""
+    baseline_fps: set[str] = set(baseline_info.get("fingerprints") or set())
+    annotated: list[dict[str, Any]] = []
+    new_findings: list[dict[str, Any]] = []
+    baselined_findings: list[dict[str, Any]] = []
+    current_fps: set[str] = set()
+
+    for f in scan_result.get("findings") or []:
+        fp = compute_finding_fingerprint(f)
+        current_fps.add(fp)
+        state = "unchanged" if fp in baseline_fps else "new"
+        item = {
+            **f,
+            "snippet": _redact_snippet_secrets(str(f.get("snippet") or "")),
+            "fingerprint": fp,
+            "baseline_state": state,
+        }
+        annotated.append(item)
+        if state == "new":
+            new_findings.append(item)
+        else:
+            baselined_findings.append(item)
+
+    ign_r = {r.upper() for r in (ignore_rules or set())}
+    only_r = {r.upper() for r in (only_rules or set())}
+    scoped_set = _normalize_scoped_rel_paths(only_files, repo_path) if only_files is not None else None
+    ignore_patterns = load_sequrityignore(repo_path.resolve()) if repo_path is not None else []
+
+    resolved_count = 0
+    for entry in baseline_info.get("entries") or []:
+        fp = entry["fingerprint"]
+        rid = str(entry.get("rule_id") or "").upper()
+        ef = str(entry.get("file") or "")
+        if only_r and rid not in only_r:
+            continue
+        if rid in ign_r:
+            continue
+        if exclude_tests and _is_test_path(ef):
+            continue
+        if ignore_patterns and _path_matches_ignore(ef, ignore_patterns):
+            continue
+        if scoped_set is not None and ef not in scoped_set:
+            continue
+        if fp not in current_fps:
+            resolved_count += 1
+
+    new_by_sev = {s: sum(1 for f in new_findings if f["severity"] == s) for s in ("P0", "P1", "P2", "P3")}
+    base_by_sev = {s: sum(1 for f in baselined_findings if f["severity"] == s) for s in ("P0", "P1", "P2", "P3")}
+
+    scan_result["findings"] = annotated
+    scan_result["new_findings"] = new_findings
+    scan_result["baselined_findings"] = baselined_findings
+    scan_result["resolved_count"] = resolved_count
+    scan_result["baseline"] = {
+        "path": baseline_info.get("path", ""),
+        "source": baseline_info.get("source", ""),
+        "total_entries": len(baseline_info.get("entries") or []),
+        "new_count": len(new_findings),
+        "baselined_count": len(baselined_findings),
+        "resolved_count": resolved_count,
+        "new_by_severity": new_by_sev,
+        "baselined_by_severity": base_by_sev,
+        "warnings": list(baseline_info.get("warnings") or []),
+    }
+    return scan_result
+
+
+_VERIFIED_AS_OF_RE = re.compile(r"\*\*Verified As Of:\*\*\s*`(\d{4}-\d{2})`")
+
+
+def _extract_verified_as_of(modules: dict[str, str]) -> str:
+    for mid in ("9A.0", "9B.0", "9C.0"):
+        body = modules.get(mid, "")
+        m = _VERIFIED_AS_OF_RE.search(body)
+        if m:
+            return m.group(1)
+    return "2026-11"
+
+
+def _extract_module_titles(modules: dict[str, str]) -> dict[str, str]:
+    titles: dict[str, str] = {}
+    for mid, body in modules.items():
+        first = body.splitlines()[0].lstrip("# ").strip() if body else ""
+        prefix = f"{mid} "
+        if first.startswith(prefix):
+            first = first[len(prefix) :].strip()
+        titles[mid] = first or f"Module {mid}"
+    return titles
+
+
+def _enrich_framework_defaults(fw_info: dict[str, Any]) -> list[dict[str, Any]]:
+    catalog = {entry["name"]: entry for entry in FRAMEWORK_DEFAULTS}
+    details: list[dict[str, Any]] = []
+    for chosen in fw_info.get("chosen") or []:
+        name = str(chosen.get("name") or "")
+        cat = catalog.get(name, {})
+        all_bullets = list(cat.get("defaults") or [])
+        cap = int(chosen.get("defaults") or len(all_bullets))
+        details.append({
+            "name": name,
+            "module": str(chosen.get("module") or cat.get("module") or ""),
+            "files": list(chosen.get("files") or []),
+            "supplement": bool(chosen.get("supplement", False)),
+            "defaults": all_bullets[:cap] if cap > 0 else all_bullets,
+        })
+    return details
+
+
+def _build_default_hardening_prompt(
+    profile: dict[str, Any],
+    scan_res: dict[str, Any],
+    *,
+    pr_mode: bool = False,
+) -> str:
+    bundle_name = "pr-sequrity-bundle.md" if pr_mode else "sequrity-bundle.md"
+    scope_label = "PR diff" if pr_mode else "repository"
+    mods_preview = ", ".join(f"§{m}" for m in (profile.get("pass1_modules") or profile.get("all_modules") or [])[:6])
+    if "baseline" in scan_res:
+        b = scan_res["baseline"]
+        lead_note = (
+            f"Prioritize the {b['new_count']} NEW static lead(s) "
+            f"(with {b['baselined_count']} legacy baselined lead(s) tracked separately)"
+        )
+    else:
+        lead_note = f"Verify all {scan_res['total_findings']} static pre-scan lead(s)"
+    mod_clause = f" across priority modules ({mods_preview})" if mods_preview else ""
+    return (
+        f"Read `{bundle_name}` (or run `sequrity harden .` first) and harden this {scope_label} (`{profile['target_name']}`): "
+        f"{lead_note}{mod_clause}, validate every finding through the §2.3 7-Question Gate, "
+        "fix root causes in Wave order, lock regressions with §2.8 tests, and verify with "
+        "`sequrity validate-findings .security-ledger.json --repo .` and `sequrity scan . --fail-on P1`."
+    )
+
+
+def _assemble_report_data(
+    *,
+    repo: Path,
+    org_tier: str,
+    jurisdictions: list[str],
+    doctor: dict[str, Any],
+    profile: dict[str, Any],
+    advise: dict[str, Any],
+    fw_info: dict[str, Any],
+    scan_res: dict[str, Any],
+    fail_on: str | None,
+    modules: dict[str, str],
+    full_bytes: int,
+    bundle_bytes: int,
+    llm_prompt: str,
+    warnings: list[str],
+    pr_mode: bool = False,
+) -> dict[str, Any]:
+    outcome = scan_res.get("outcome")
+    detail = scan_res.get("outcome_detail") or ""
+    if outcome not in {"pass", "finding", "inconclusive"}:
+        outcome, detail = classify_scan_outcome(
+            scan_res, self_diff=bool(scan_res.get("self_diff")), fail_on=fail_on, preset_detail=detail,
+        )
+        scan_res["outcome"] = outcome
+        scan_res["outcome_detail"] = detail
+    has_active = bool(scan_res.get("new_findings")) if "baseline" in scan_res else bool(scan_res.get("findings"))
+    verdict = _verdict_label(outcome, fail_on, has_active)
+
+    redacted_findings: list[dict[str, Any]] = []
+    for f in scan_res.get("findings") or []:
+        redacted_findings.append({
+            **f,
+            "snippet": _redact_snippet_secrets(str(f.get("snippet") or "")),
+            "fingerprint": f.get("fingerprint") or compute_finding_fingerprint(f),
+        })
+
+    reduction_pct = round((1.0 - (bundle_bytes / full_bytes)) * 100.0, 1) if full_bytes > 0 and bundle_bytes > 0 else 0.0
+    titles = _extract_module_titles(modules)
+    verified_as_of = _extract_verified_as_of(modules)
+    pass1_set = set(profile.get("pass1_modules") or [])
+
+    routed_modules = [
+        {
+            "id": mid,
+            "title": titles.get(mid, f"Module {mid}"),
+            "priority": "pass1" if mid in pass1_set else "deferred",
+        }
+        for mid in (profile.get("all_modules") or [])
+    ]
+    grc_frameworks = [
+        {
+            "id": gid,
+            "title": titles.get(gid, f"Framework {gid}"),
+        }
+        for gid in (profile.get("compliance_candidates") or [])
+    ]
+
+    return {
+        "schema_version": 1,
+        "cli_version": CLI_VERSION,
+        "generated_utc": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d"),
+        "target_name": repo.name,
+        "repo": str(repo),
+        "org_tier": org_tier,
+        "jurisdictions": list(jurisdictions),
+        "pr_mode": pr_mode,
+        "verdict": verdict,
+        "outcome": outcome,
+        "outcome_detail": detail,
+        "files_scanned": int(scan_res.get("files_scanned") or 0),
+        "total_findings": int(scan_res.get("total_findings") or len(redacted_findings)),
+        "by_severity": dict(scan_res.get("by_severity") or {"P0": 0, "P1": 0, "P2": 0, "P3": 0}),
+        "baseline": scan_res.get("baseline"),
+        "findings": redacted_findings,
+        "doctor": doctor,
+        "context_savings": {
+            "full_bytes": full_bytes,
+            "bundle_bytes": bundle_bytes,
+            "bundle_kb": round(bundle_bytes / 1024.0, 1) if bundle_bytes else 0.0,
+            "bundle_tokens": bundle_bytes // 4 if bundle_bytes else 0,
+            "reduction_pct": reduction_pct,
+        },
+        "detected_signals": sorted((profile.get("signals") or {}).keys()),
+        "framework_defaults": _enrich_framework_defaults(fw_info),
+        "parser_dependencies": list(advise.get("parser_dependencies") or []),
+        "security_dependencies": list(advise.get("security_dependencies") or []),
+        "advise_summary": {
+            "offline_execution": advise.get("offline_execution") or {},
+            "route_signals": advise.get("route_signals") or {},
+            "state_signals": advise.get("state_signals") or {},
+            "recommended_lenses": list(advise.get("recommended_lenses") or []),
+            "history_seeds_count": len((advise.get("history_seeds") or {}).get("seeds") or []),
+            "stated_invariants_count": int((advise.get("stated_invariants") or {}).get("count") or 0),
+        },
+        "routed_modules": routed_modules,
+        "grc_frameworks": grc_frameworks,
+        "verified_as_of": verified_as_of,
+        "warnings": list(warnings),
+        "llm_prompt": llm_prompt,
+    }
+
+
+def build_report_data(
+    repo_path: Path,
+    *,
+    org_tier: str | None = None,
+    jurisdictions: list[str] | None = None,
+    extra_modules: list[str] | None = None,
+    extra_frameworks: list[str] | None = None,
+    org_context_path: str | Path | None = None,
+    baseline_path: str | Path | None = None,
+    exclude_tests: bool | None = None,
+    ignore_rules: set[str] | None = None,
+    only_rules: set[str] | None = None,
+    playbook_path: Path | None = None,
+) -> dict[str, Any]:
+    """Run doctor, profile, advise, framework defaults, and static scan (with optional baseline) for reporting."""
+    root = repo_path.resolve()
+    cfg = load_project_config(root)
+    warnings: list[str] = list(cfg["warnings"] + cfg["errors"])
+
+    proj = cfg.get("project", {})
+    cfg_scan = cfg.get("scan", {})
+    eff_tier = org_tier or proj.get("org_tier") or "startup"
+    eff_jur = list(jurisdictions) if jurisdictions is not None else list(proj.get("jurisdictions") or [])
+    eff_extra_mods = _dedupe_paths(list(proj.get("include_modules") or []) + list(extra_modules or []))
+    eff_extra_fws = _dedupe_paths(list(proj.get("frameworks") or []) + list(extra_frameworks or []))
+    eff_exclude_tests = exclude_tests if exclude_tests is not None else bool(cfg_scan.get("exclude_tests", False))
+    eff_only_rules = {r.upper() for r in (only_rules or set())}
+    eff_ignore_rules = {r.upper() for r in (ignore_rules or set())}
+    if not eff_only_rules:
+        eff_ignore_rules |= {r.upper() for r in cfg_scan.get("ignore_rules", [])}
+    eff_fail_on = normalize_fail_on(cfg_scan.get("fail_on"), default="P1")
+
+    baseline_info: dict[str, Any] | None = None
+    if baseline_path is not None:
+        baseline_info = load_baseline_file(root, baseline_path, pr_mode=False)
+        warnings.extend(baseline_info["warnings"])
+
+    doctor = doctor_repo(root, org_tier=eff_tier, jurisdictions=eff_jur or None)
+    scan_res = run_static_scan(
+        root,
+        exclude_tests=eff_exclude_tests,
+        ignore_rules=eff_ignore_rules,
+        only_rules=eff_only_rules,
+    )
+    if baseline_info is not None:
+        apply_baseline_to_scan_result(
+            scan_res,
+            baseline_info,
+            exclude_tests=eff_exclude_tests,
+            ignore_rules=eff_ignore_rules,
+            only_rules=eff_only_rules,
+            repo_path=root,
+        )
+
+    all_extra_mods = _dedupe_paths(eff_extra_mods + [f["module"] for f in scan_res["findings"]])
+    profile = scan_repo(
+        root,
+        org_tier=eff_tier,
+        jurisdictions=eff_jur or None,
+        extra_modules=all_extra_mods or None,
+        extra_frameworks=eff_extra_fws or None,
+    )
+    advise = advise_repo(
+        root,
+        request="audit",
+        org_tier=eff_tier,
+        jurisdictions=eff_jur or None,
+        org_context_path=org_context_path,
+    )
+    fw_info = detect_framework_defaults(
+        root,
+        ignore_patterns=load_sequrityignore(root),
+        target="repository",
+    )
+
+    pb: Path | None = None
+    if playbook_path is not None and playbook_path.is_file():
+        pb = playbook_path
+    elif DEFAULT_PLAYBOOK.is_file():
+        pb = DEFAULT_PLAYBOOK
+
+    modules: dict[str, str] = {}
+    full_bytes = 0
+    bundle_bytes = 0
+    if pb is not None:
+        parts, modules = parse_playbook_sections(pb)
+        bundle_preview = build_bundle(
+            profile,
+            parts,
+            modules,
+            include_all_passes=True,
+            lite_core=True,
+            scan_result=scan_res,
+            framework_defaults_md=fw_info["markdown"] or None,
+        )
+        full_bytes = pb.stat().st_size
+        bundle_bytes = len(bundle_preview.encode("utf-8"))
+
+    llm_prompt = _build_default_hardening_prompt(profile, scan_res, pr_mode=False)
+    return _assemble_report_data(
+        repo=root,
+        org_tier=eff_tier,
+        jurisdictions=eff_jur,
+        doctor=doctor,
+        profile=profile,
+        advise=advise,
+        fw_info=fw_info,
+        scan_res=scan_res,
+        fail_on=eff_fail_on,
+        modules=modules,
+        full_bytes=full_bytes,
+        bundle_bytes=bundle_bytes,
+        llm_prompt=llm_prompt,
+        warnings=warnings,
+        pr_mode=False,
+    )
+
+
+def format_badge_json(report_data: dict[str, Any]) -> dict[str, Any]:
+    """Emit shields.io endpoint JSON (`schemaVersion`, `label`, `message`, `color`)."""
+    baseline = report_data.get("baseline")
+    if isinstance(baseline, dict):
+        sev = baseline.get("new_by_severity") or {"P0": 0, "P1": 0, "P2": 0, "P3": 0}
+        active_total = int(baseline.get("new_count") or 0)
+        baselined_count = int(baseline.get("baselined_count") or 0)
+    else:
+        sev = report_data.get("by_severity") or {"P0": 0, "P1": 0, "P2": 0, "P3": 0}
+        active_total = int(report_data.get("total_findings") or 0)
+        baselined_count = 0
+
+    p0 = int(sev.get("P0") or 0)
+    p1 = int(sev.get("P1") or 0)
+    p2 = int(sev.get("P2") or 0)
+
+    if p0 > 0:
+        color = "red"
+        parts = [f"{p0} P0"]
+        if p1 > 0:
+            parts.append(f"{p1} P1")
+        message = " / ".join(parts)
+        if baselined_count > 0:
+            message = f"{message} new ({baselined_count} baselined)"
+    elif p1 > 0:
+        color = "orange"
+        parts = [f"{p1} P1"]
+        if p2 > 0:
+            parts.append(f"{p2} P2")
+        message = " / ".join(parts)
+        if baselined_count > 0:
+            message = f"{message} new ({baselined_count} baselined)"
+    elif p2 > 0 or active_total > 0:
+        color = "yellow"
+        message = f"{p2 or active_total} P2"
+        if baselined_count > 0:
+            message = f"{message} new ({baselined_count} baselined)"
+    else:
+        color = "brightgreen"
+        if baselined_count > 0:
+            message = f"0 new ({baselined_count} baselined)"
+        else:
+            message = "0 leads · passing"
+
+    return {
+        "schemaVersion": 1,
+        "label": "sequrity",
+        "message": message,
+        "color": color,
+    }
+
+
+_HTML_REPORT_CSS = """
+:root {
+  --bg: #f8fafc;
+  --surface: #ffffff;
+  --surface-alt: #f1f5f9;
+  --border: #e2e8f0;
+  --text: #0f172a;
+  --muted: #475569;
+  --accent: #2563eb;
+  --accent-soft: #dbeafe;
+  --p0: #dc2626;
+  --p0-bg: #fee2e2;
+  --p1: #d97706;
+  --p1-bg: #fef3c7;
+  --p2: #2563eb;
+  --p2-bg: #dbeafe;
+  --ok: #15803d;
+  --ok-bg: #dcfce7;
+  --warn: #b45309;
+  --warn-bg: #fef3c7;
+  --info: #0369a1;
+  --info-bg: #e0f2fe;
+  --code-bg: #0f172a;
+  --code-fg: #e2e8f0;
+  --shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b1120;
+    --surface: #111827;
+    --surface-alt: #1e293b;
+    --border: #334155;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --accent: #60a5fa;
+    --accent-soft: #1e3a5f;
+    --p0: #f87171;
+    --p0-bg: #450a0a;
+    --p1: #fbbf24;
+    --p1-bg: #451a03;
+    --p2: #60a5fa;
+    --p2-bg: #172554;
+    --ok: #4ade80;
+    --ok-bg: #052e16;
+    --warn: #fbbf24;
+    --warn-bg: #451a03;
+    --info: #38bdf8;
+    --info-bg: #082f49;
+    --code-bg: #020617;
+    --code-fg: #e2e8f0;
+    --shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  line-height: 1.5;
+}
+.wrap { max-width: 1220px; margin: 0 auto; padding: 24px 20px 48px; }
+header.hero {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px;
+  padding: 20px 24px; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 14px; box-shadow: var(--shadow); margin-bottom: 20px;
+}
+.brand { display: flex; align-items: center; gap: 12px; }
+.brand h1 { margin: 0; font-size: 1.35rem; letter-spacing: -0.01em; }
+.meta { color: var(--muted); font-size: 0.88rem; margin-top: 2px; }
+.verdict {
+  padding: 6px 14px; border-radius: 999px; font-weight: 700; font-size: 0.85rem;
+  letter-spacing: 0.04em; border: 1px solid transparent;
+}
+.verdict-pass { background: var(--ok-bg); color: var(--ok); }
+.verdict-block { background: var(--p0-bg); color: var(--p0); }
+.verdict-review { background: var(--warn-bg); color: var(--warn); }
+.cards {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+  gap: 14px; margin-bottom: 22px;
+}
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  padding: 16px 18px; box-shadow: var(--shadow);
+}
+.card-label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 600; }
+.card-val { font-size: 1.75rem; font-weight: 700; margin-top: 4px; line-height: 1.15; }
+.card-sub { font-size: 0.82rem; color: var(--muted); margin-top: 4px; }
+.val-p0 { color: var(--p0); }
+.val-p1 { color: var(--p1); }
+.val-p2 { color: var(--p2); }
+.val-ok { color: var(--ok); }
+section.panel {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+  padding: 20px 22px; margin-bottom: 20px; box-shadow: var(--shadow);
+}
+section.panel h2 { margin: 0 0 12px; font-size: 1.08rem; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+.btn {
+  appearance: none; border: 1px solid var(--border); background: var(--surface-alt); color: var(--text);
+  padding: 6px 12px; border-radius: 8px; font-size: 0.84rem; font-weight: 600; cursor: pointer;
+}
+.btn:hover { border-color: var(--accent); }
+.btn.active { background: var(--accent); color: #ffffff; border-color: var(--accent); }
+.search {
+  flex: 1 1 200px; max-width: 320px; margin-left: auto; padding: 6px 10px;
+  border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 0.85rem;
+}
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+th, td { text-align: left; padding: 10px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { font-size: 0.76rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); background: var(--surface-alt); }
+.pill {
+  display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.75rem; font-weight: 700; white-space: nowrap;
+}
+.pill-p0 { background: var(--p0-bg); color: var(--p0); }
+.pill-p1 { background: var(--p1-bg); color: var(--p1); }
+.pill-p2 { background: var(--p2-bg); color: var(--p2); }
+.pill-ok { background: var(--ok-bg); color: var(--ok); }
+.pill-warn { background: var(--warn-bg); color: var(--warn); }
+.pill-info { background: var(--info-bg); color: var(--info); }
+.pill-new { background: var(--p0-bg); color: var(--p0); margin-left: 4px; }
+.pill-base { background: var(--surface-alt); color: var(--muted); margin-left: 4px; }
+code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+code.inline {
+  background: var(--surface-alt); padding: 2px 5px; border-radius: 5px; font-size: 0.82rem; word-break: break-all;
+}
+pre.prompt-box {
+  margin: 0; padding: 14px 16px; border-radius: 10px; background: var(--code-bg); color: var(--code-fg);
+  overflow-x: auto; white-space: pre-wrap; word-break: break-word; font-size: 0.85rem; line-height: 1.5;
+}
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.subcard { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+.subcard h3 { margin: 0 0 8px; font-size: 0.95rem; }
+.subcard ul { margin: 6px 0 0; padding-left: 18px; font-size: 0.85rem; }
+.subcard li { margin-bottom: 4px; }
+.chip-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 8px;
+  background: var(--surface-alt); border: 1px solid var(--border); font-size: 0.82rem;
+}
+.chip strong { color: var(--accent); }
+.empty { color: var(--muted); font-size: 0.9rem; padding: 10px 0; }
+.warn-banner {
+  background: var(--warn-bg); color: var(--warn); border: 1px solid var(--border);
+  border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; font-size: 0.86rem;
+}
+footer { text-align: center; color: var(--muted); font-size: 0.8rem; margin-top: 24px; }
+@media print {
+  .toolbar, #copy-prompt-btn { display: none; }
+  body { background: #ffffff; color: #000000; }
+  section.panel, .card, header.hero { box-shadow: none; break-inside: avoid; }
+}
+""".strip()
+
+_HTML_REPORT_JS = """
+(function() {
+  var activeSev = "ALL";
+  var activeState = "ALL";
+  var rows = Array.prototype.slice.call(document.querySelectorAll("tr.lead-row"));
+  var countEl = document.getElementById("visible-leads-count");
+  var searchEl = document.getElementById("lead-search");
+
+  function applyFilters() {
+    var q = searchEl ? searchEl.value.trim().toLowerCase() : "";
+    var shown = 0;
+    for (var i = 0; i < rows.length; i++) {
+      var tr = rows[i];
+      var sev = tr.getAttribute("data-sev") || "";
+      var st = tr.getAttribute("data-state") || "";
+      var sevOk = activeSev === "ALL" || sev === activeSev;
+      var stOk = activeState === "ALL" || st === activeState;
+      var qOk = !q || (tr.textContent || "").toLowerCase().indexOf(q) !== -1;
+      var vis = sevOk && stOk && qOk;
+      tr.style.display = vis ? "" : "none";
+      if (vis) shown++;
+    }
+    if (countEl) {
+      countEl.textContent = String(shown);
+    }
+  }
+
+  var sevBtns = document.querySelectorAll("[data-filter-sev]");
+  for (var i = 0; i < sevBtns.length; i++) {
+    sevBtns[i].addEventListener("click", function(ev) {
+      var btn = ev.currentTarget;
+      activeSev = btn.getAttribute("data-filter-sev") || "ALL";
+      for (var j = 0; j < sevBtns.length; j++) sevBtns[j].classList.remove("active");
+      btn.classList.add("active");
+      applyFilters();
+    });
+  }
+
+  var stBtns = document.querySelectorAll("[data-filter-state]");
+  for (var k = 0; k < stBtns.length; k++) {
+    stBtns[k].addEventListener("click", function(ev) {
+      var btn = ev.currentTarget;
+      activeState = btn.getAttribute("data-filter-state") || "ALL";
+      for (var j = 0; j < stBtns.length; j++) stBtns[j].classList.remove("active");
+      btn.classList.add("active");
+      applyFilters();
+    });
+  }
+
+  if (searchEl) {
+    searchEl.addEventListener("input", applyFilters);
+  }
+
+  var copyBtn = document.getElementById("copy-prompt-btn");
+  var promptEl = document.getElementById("hardening-prompt");
+  var copyStatus = document.getElementById("copy-status");
+  if (copyBtn && promptEl) {
+    copyBtn.addEventListener("click", function() {
+      var text = promptEl.textContent || "";
+      function markCopied() {
+        if (copyStatus) copyStatus.textContent = "Copied to clipboard";
+        copyBtn.textContent = "Copied!";
+        setTimeout(function() {
+          copyBtn.textContent = "Copy Prompt";
+          if (copyStatus) copyStatus.textContent = "";
+        }, 1800);
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(markCopied, function() {
+          var ta = document.createElement("textarea");
+          ta.value = text;
+          ta.setAttribute("readonly", "");
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          try { document.execCommand("copy"); } catch (e) {}
+          document.body.removeChild(ta);
+          markCopied();
+        });
+      } else {
+        var ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand("copy"); } catch (e) {}
+        document.body.removeChild(ta);
+        markCopied();
+      }
+    });
+  }
+})();
+""".strip()
+
+
+def _h(value: Any) -> str:
+    """Strictly HTML-escape any dynamic string for safe embedding in HTML text and attributes."""
+    return html.escape(str(value), quote=True)
+
+
+def render_html_report(report_data: dict[str, Any], *, title: str | None = None) -> str:
+    """Render a zero-dependency, offline, XSS-hardened HTML5 security dashboard."""
+    target_name = str(report_data.get("target_name") or "repository")
+    page_title = title or f"Sequrity Security Dashboard — {target_name}"
+    date_utc = str(report_data.get("generated_utc") or "")
+    org_tier = str(report_data.get("org_tier") or "startup")
+    cli_ver = str(report_data.get("cli_version") or CLI_VERSION)
+    verdict = str(report_data.get("verdict") or "PASS")
+    verdict_cls = "verdict-pass" if verdict == "PASS" else ("verdict-block" if verdict == "BLOCK_MERGE" else "verdict-review")
+
+    by_sev = report_data.get("by_severity") or {"P0": 0, "P1": 0, "P2": 0, "P3": 0}
+    p0 = int(by_sev.get("P0") or 0)
+    p1 = int(by_sev.get("P1") or 0)
+    p2 = int(by_sev.get("P2") or 0)
+    files_scanned = int(report_data.get("files_scanned") or 0)
+    baseline = report_data.get("baseline")
+    has_baseline = isinstance(baseline, dict)
+
+    doc_summary = (report_data.get("doctor") or {}).get("summary") or {"ok": 0, "info": 0, "warn": 0}
+    ctx_sav = report_data.get("context_savings") or {}
+    red_pct = float(ctx_sav.get("reduction_pct") or 0.0)
+    bundle_tok = int(ctx_sav.get("bundle_tokens") or 0)
+
+    # 1. Posture Summary Cards
+    cards: list[str] = [
+        f'<div class="card"><div class="card-label">P0 Critical</div>'
+        f'<div class="card-val {"val-p0" if p0 else "val-ok"}">{p0}</div>'
+        f'<div class="card-sub">Across {files_scanned} scanned file(s)</div></div>',
+        f'<div class="card"><div class="card-label">P1 High</div>'
+        f'<div class="card-val {"val-p1" if p1 else "val-ok"}">{p1}</div>'
+        f'<div class="card-sub">Merge-blocking tier</div></div>',
+        f'<div class="card"><div class="card-label">P2 Medium</div>'
+        f'<div class="card-val {"val-p2" if p2 else "val-ok"}">{p2}</div>'
+        f'<div class="card-sub">Hardening leads</div></div>',
+    ]
+    if has_baseline:
+        b_new = int(baseline.get("new_count") or 0)
+        b_base = int(baseline.get("baselined_count") or 0)
+        b_res = int(baseline.get("resolved_count") or 0)
+        cards.append(
+            f'<div class="card"><div class="card-label">Baseline Delta</div>'
+            f'<div class="card-val {"val-p0" if b_new else "val-ok"}">{b_new} New</div>'
+            f'<div class="card-sub">{b_base} baselined · {b_res} resolved ({_h(baseline.get("source") or "")})</div></div>'
+        )
+    cards.append(
+        f'<div class="card"><div class="card-label">Doctor Health</div>'
+        f'<div class="card-val {"val-p1" if doc_summary.get("warn") else "val-ok"}">'
+        f'{int(doc_summary.get("ok") or 0)} OK / {int(doc_summary.get("warn") or 0)} Warn</div>'
+        f'<div class="card-sub">{int(doc_summary.get("info") or 0)} informational check(s)</div></div>'
+    )
+    if red_pct > 0:
+        cards.append(
+            f'<div class="card"><div class="card-label">Context Savings</div>'
+            f'<div class="card-val val-ok">-{red_pct:.1f}%</div>'
+            f'<div class="card-sub">~{bundle_tok:,} tok vs full sequrity.md</div></div>'
+        )
+    else:
+        cards.append(
+            f'<div class="card"><div class="card-label">Routed Modules</div>'
+            f'<div class="card-val">{len(report_data.get("routed_modules") or [])}</div>'
+            f'<div class="card-sub">{len(report_data.get("grc_frameworks") or [])} GRC framework(s)</div></div>'
+        )
+
+    # Warnings banner
+    warnings_html = ""
+    warnings = report_data.get("warnings") or []
+    if warnings:
+        w_items = "".join(f"<li>{_h(_redact_snippet_secrets(str(w)))}</li>" for w in warnings)
+        warnings_html = f'<div class="warn-banner"><strong>Warnings</strong><ul>{w_items}</ul></div>'
+
+    # 2. Static Leads Table
+    findings = list(report_data.get("findings") or [])
+    if has_baseline:
+        findings.sort(
+            key=lambda f: (
+                0 if f.get("baseline_state") == "new" else 1,
+                SEV_RANK.get(str(f.get("severity") or ""), 9),
+                str(f.get("file") or ""),
+                int(f.get("line") or 0),
+                str(f.get("rule_id") or ""),
+            )
+        )
+    state_filter_btns = ""
+    if has_baseline:
+        state_filter_btns = (
+            '<button type="button" class="btn active" data-filter-state="ALL">All States</button>'
+            '<button type="button" class="btn" data-filter-state="new">New Only</button>'
+            '<button type="button" class="btn" data-filter-state="unchanged">Baselined</button>'
+        )
+
+    if findings:
+        lead_rows: list[str] = []
+        for f in findings:
+            raw_sev = str(f.get("severity") or "P2")
+            sev_attr = raw_sev if raw_sev in ("P0", "P1", "P2", "P3") else "P2"
+            sev_pill_cls = "pill-p0" if sev_attr == "P0" else ("pill-p1" if sev_attr == "P1" else "pill-p2")
+            raw_state = str(f.get("baseline_state") or "new")
+            state_attr = "unchanged" if raw_state == "unchanged" else "new"
+            state_badge = ""
+            if has_baseline:
+                state_badge = (
+                    '<span class="pill pill-base">BASELINED</span>'
+                    if state_attr == "unchanged"
+                    else '<span class="pill pill-new">NEW</span>'
+                )
+            snippet_safe = _h(_redact_snippet_secrets(str(f.get("snippet") or "")))
+            loc_safe = _h(f"{f.get('file', '')}:{int(f.get('line') or 0)}")
+            lead_rows.append(
+                f'<tr class="lead-row" data-sev="{sev_attr}" data-state="{state_attr}">'
+                f'<td><span class="pill {sev_pill_cls}">{_h(sev_attr)}</span>{state_badge}</td>'
+                f'<td><code class="inline">{_h(f.get("rule_id", ""))}</code></td>'
+                f'<td><code class="inline">{loc_safe}</code></td>'
+                f'<td>{_h(f.get("cwe", ""))}</td>'
+                f'<td><code class="inline">§{_h(f.get("module", ""))}</code></td>'
+                f'<td><code class="inline">{snippet_safe}</code></td>'
+                f'<td><strong>{_h(f.get("title", ""))}</strong><br><span class="meta">{_h(f.get("remediation", ""))}</span></td>'
+                f"</tr>"
+            )
+        leads_body = (
+            '<div class="toolbar">'
+            '<button type="button" class="btn active" data-filter-sev="ALL">All</button>'
+            f'<button type="button" class="btn" data-filter-sev="P0">P0 ({p0})</button>'
+            f'<button type="button" class="btn" data-filter-sev="P1">P1 ({p1})</button>'
+            f'<button type="button" class="btn" data-filter-sev="P2">P2 ({p2})</button>'
+            f"{state_filter_btns}"
+            '<input id="lead-search" class="search" type="search" placeholder="Filter by file, rule, CWE..." aria-label="Filter static leads">'
+            "</div>"
+            '<div class="table-wrap"><table><thead><tr>'
+            "<th>Severity</th><th>Rule</th><th>Location</th><th>CWE</th><th>Section</th><th>Redacted Snippet</th><th>Remediation</th>"
+            f'</tr></thead><tbody>{"".join(lead_rows)}</tbody></table></div>'
+        )
+    else:
+        leads_body = (
+            '<div class="empty">Zero deterministic static pre-scan leads detected. '
+            "Proceed with manual/LLM authZ, tenant-isolation, and business-logic verification via the hardening prompt below.</div>"
+        )
+
+    # 3. Doctor Health Checks
+    doctor = report_data.get("doctor") or {}
+    doc_rows: list[str] = []
+    for chk in doctor.get("checks") or []:
+        st = str(chk.get("status") or "info")
+        st_cls = "pill-ok" if st == "ok" else ("pill-warn" if st == "warn" else "pill-info")
+        doc_rows.append(
+            f'<tr><td><span class="pill {st_cls}">{_h(st.upper())}</span></td>'
+            f'<td><code class="inline">{_h(chk.get("id", ""))}</code></td>'
+            f'<td>{_h(_redact_snippet_secrets(str(chk.get("detail", ""))))}</td></tr>'
+        )
+    doctor_table = (
+        '<div class="table-wrap"><table><thead><tr><th>Status</th><th>Check</th><th>Detail</th></tr></thead>'
+        f'<tbody>{"".join(doc_rows)}</tbody></table></div>'
+        if doc_rows
+        else '<div class="empty">No doctor checks recorded.</div>'
+    )
+
+    # 4. Matched Framework Security Defaults
+    fw_details = report_data.get("framework_defaults") or []
+    if fw_details:
+        fw_cards: list[str] = []
+        for fw in fw_details:
+            files_preview = ", ".join(str(x) for x in (fw.get("files") or [])[:6])
+            bullets_html = "".join(f"<li>{_h(b)}</li>" for b in (fw.get("defaults") or []))
+            fw_cards.append(
+                f'<div class="subcard"><h3>{_h(fw.get("name", ""))} '
+                f'<code class="inline">§{_h(fw.get("module", ""))}</code></h3>'
+                f'<div class="meta">Matched files: <code class="inline">{_h(files_preview)}</code></div>'
+                f"<ul>{bullets_html}</ul></div>"
+            )
+        fw_section = f'<div class="grid-2">{"".join(fw_cards)}</div>'
+    else:
+        fw_section = '<div class="empty">No specialized framework/proxy/edge default profiles matched in this repository.</div>'
+
+    # 5. Parser & Security Dependencies + Advise Recon
+    parser_deps = report_data.get("parser_dependencies") or []
+    sec_deps = report_data.get("security_dependencies") or []
+    if parser_deps:
+        p_rows = "".join(
+            f'<tr><td><code class="inline">{_h(d.get("package", ""))}</code></td>'
+            f'<td>{_h(d.get("ecosystem", ""))}</td><td>{_h(d.get("kind", ""))}</td>'
+            f'<td><code class="inline">{_h(d.get("manifest", ""))}</code></td></tr>'
+            for d in parser_deps[:40]
+        )
+        parser_html = (
+            '<div class="table-wrap"><table><thead><tr><th>Package</th><th>Ecosystem</th><th>Parser Class</th><th>Manifest</th></tr></thead>'
+            f"<tbody>{p_rows}</tbody></table></div>"
+        )
+    else:
+        parser_html = '<div class="empty">No untrusted-input parser dependencies detected in manifests or lockfiles.</div>'
+
+    if sec_deps:
+        s_rows = "".join(
+            f'<tr><td><code class="inline">{_h(d.get("package", ""))}</code></td>'
+            f'<td>{_h(d.get("version") or "—")}</td><td>{_h(d.get("ecosystem", ""))}</td>'
+            f'<td><code class="inline">{_h(d.get("manifest", ""))}</code></td></tr>'
+            for d in sec_deps[:40]
+        )
+        sec_dep_html = (
+            '<div class="table-wrap"><table><thead><tr><th>Package</th><th>Version</th><th>Ecosystem</th><th>Manifest</th></tr></thead>'
+            f"<tbody>{s_rows}</tbody></table></div>"
+        )
+    else:
+        sec_dep_html = '<div class="empty">No specialized auth/crypto/sanitizer dependencies detected.</div>'
+
+    adv = report_data.get("advise_summary") or {}
+    routes = adv.get("route_signals") or {}
+    state_sig = adv.get("state_signals") or {}
+    exec_info = adv.get("offline_execution") or {}
+    exec_possible = exec_info.get("possible")
+    exec_label = "available" if exec_possible is True else ("unavailable" if exec_possible is False else "unknown")
+    adv_meta = (
+        f'<div class="meta" style="margin-bottom:12px;">Offline execution: <strong>{_h(exec_label)}</strong> · '
+        f'Routes: <strong>{int(routes.get("code_routes") or 0)}</strong> code / '
+        f'<strong>{int(routes.get("config_routes") or 0)}</strong> config · '
+        f'State/Trust hits: <strong>{int(state_sig.get("state_hits") or 0)}</strong> / '
+        f'<strong>{int(state_sig.get("trust_hits") or 0)}</strong> · '
+        f'Security-fix commits: <strong>{int(adv.get("history_seeds_count") or 0)}</strong> · '
+        f'Stated invariants: <strong>{int(adv.get("stated_invariants_count") or 0)}</strong></div>'
+    )
+
+    # 6. Routed Security Modules + GRC Frameworks (Verified As Of)
+    routed_mods = report_data.get("routed_modules") or []
+    grc_fws = report_data.get("grc_frameworks") or []
+    verified_as_of = str(report_data.get("verified_as_of") or "2026-11")
+
+    mod_chips = "".join(
+        f'<span class="chip"><strong>§{_h(m.get("id", ""))}</strong> {_h(m.get("title", ""))}</span>'
+        for m in routed_mods
+    ) or '<div class="empty">No modules routed.</div>'
+
+    grc_chips = "".join(
+        f'<span class="chip"><strong>§{_h(g.get("id", ""))}</strong> {_h(g.get("title", ""))}</span>'
+        for g in grc_fws
+    ) or '<div class="empty">No GRC frameworks routed.</div>'
+
+    # 7. Copy-Paste Hardening Prompt
+    prompt_safe = _h(_redact_snippet_secrets(str(report_data.get("llm_prompt") or "")))
+
+    shield_svg = (
+        '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+        'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+        '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'
+        '<path d="M9 12l2 2 4-4"/></svg>'
+    )
+
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="en">\n'
+        "<head>\n"
+        '<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:;\">\n"
+        f"<title>{_h(page_title)}</title>\n"
+        f"<style>\n{_HTML_REPORT_CSS}\n</style>\n"
+        "</head>\n"
+        "<body>\n"
+        '<div class="wrap">\n'
+        '<header class="hero">\n'
+        f'  <div class="brand">{shield_svg}<div><h1>{_h(page_title)}</h1>'
+        f'<div class="meta">Repo: <code class="inline">{_h(target_name)}</code> · Tier: <strong>{_h(org_tier)}</strong> '
+        f'· Generated: {_h(date_utc)} UTC · sequrity v{_h(cli_ver)}</div></div></div>\n'
+        f'  <div class="verdict {verdict_cls}">{_h(verdict)}</div>\n'
+        "</header>\n"
+        f"{warnings_html}\n"
+        f'<div class="cards">{"".join(cards)}</div>\n'
+        '<section class="panel">\n'
+        f'  <h2><span>Static Pre-Scan Leads (<span id="visible-leads-count">{len(findings)}</span>/{len(findings)})</span>'
+        '<span class="meta">All secret values are pre-redacted · Verify via §2.3</span></h2>\n'
+        f"  {leads_body}\n"
+        "</section>\n"
+        '<section class="panel">\n'
+        "  <h2>Doctor Health Checks</h2>\n"
+        f"  {doctor_table}\n"
+        "</section>\n"
+        '<section class="panel">\n'
+        "  <h2>Matched Framework &amp; Server Security Defaults</h2>\n"
+        f"  {fw_section}\n"
+        "</section>\n"
+        '<section class="panel">\n'
+        "  <h2>Untrusted-Input Parser &amp; Security Dependencies</h2>\n"
+        f"  {adv_meta}\n"
+        '  <div class="grid-2">\n'
+        f'    <div class="subcard"><h3>Untrusted-Input Parsers ({len(parser_deps)})</h3>{parser_html}</div>\n'
+        f'    <div class="subcard"><h3>Security / Auth Dependencies ({len(sec_deps)})</h3>{sec_dep_html}</div>\n'
+        "  </div>\n"
+        "</section>\n"
+        '<section class="panel">\n'
+        f'  <h2><span>Routed Security Modules &amp; GRC Frameworks</span>'
+        f'<span class="pill pill-info">Verified As Of: {_h(verified_as_of)}</span></h2>\n'
+        '  <div class="grid-2">\n'
+        f'    <div class="subcard"><h3>Security Modules ({len(routed_mods)})</h3><div class="chip-list">{mod_chips}</div></div>\n'
+        f'    <div class="subcard"><h3>GRC Compliance Frameworks ({len(grc_fws)})</h3>'
+        f'<div class="meta">Point-in-time engineering reference (Verified As Of: {_h(verified_as_of)}); verify live statutory status before filings.</div>'
+        f'<div class="chip-list">{grc_chips}</div></div>\n'
+        "  </div>\n"
+        "</section>\n"
+        '<section class="panel">\n'
+        '  <h2><span>Copy-Paste Hardening Prompt (100% LLM-Agnostic)</span>'
+        '<span><button type="button" class="btn" id="copy-prompt-btn">Copy Prompt</button> '
+        '<span id="copy-status" class="meta" aria-live="polite"></span></span></h2>\n'
+        f'  <pre class="prompt-box" id="hardening-prompt">{prompt_safe}</pre>\n'
+        "</section>\n"
+        f'<footer>Generated offline by sequrity v{_h(cli_ver)} · Zero external network calls · Single-file self-contained report</footer>\n'
+        "</div>\n"
+        f"<script>\n{_HTML_REPORT_JS}\n</script>\n"
+        "</body>\n"
+        "</html>\n"
+    )
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    repo = _require_repo(args.repo).resolve()
+    pb_arg = getattr(args, "playbook", None)
+    pb_path = Path(pb_arg) if pb_arg else None
+    if pb_arg and pb_path is not None and not pb_path.is_file():
+        print(f"ERROR: playbook not found: {pb_path}", file=sys.stderr)
+        return EXIT_USAGE
+
+    jur = _parse_csv_arg(args.jurisdictions) if getattr(args, "jurisdictions", None) else None
+    inc = _parse_csv_arg(args.include_modules) if getattr(args, "include_modules", None) else None
+    fws = _parse_csv_arg(args.frameworks) if getattr(args, "frameworks", None) else None
+    ign = set(_parse_csv_arg(args.ignore_rules)) if getattr(args, "ignore_rules", None) else None
+    only_r = set(_parse_csv_arg(args.only_rules)) if getattr(args, "only_rules", None) else None
+
+    try:
+        data = build_report_data(
+            repo,
+            org_tier=getattr(args, "org_tier", None),
+            jurisdictions=jur,
+            extra_modules=inc,
+            extra_frameworks=fws,
+            org_context_path=getattr(args, "org_context", None),
+            baseline_path=getattr(args, "baseline", None),
+            exclude_tests=getattr(args, "exclude_tests", None),
+            ignore_rules=ign,
+            only_rules=only_r,
+            playbook_path=pb_path,
+        )
+    except _SafeInputError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+
+    for w in data.get("warnings") or []:
+        print(f"WARNING: {w}", file=sys.stderr)
+
+    fmt = args.format
+    if fmt == "badge-json":
+        payload = json.dumps(format_badge_json(data), indent=2) + "\n"
+    elif fmt == "json":
+        payload = json.dumps(data, indent=2) + "\n"
+    else:
+        payload = render_html_report(data, title=getattr(args, "title", None))
+
+    if args.out:
+        out_path = Path(args.out)
+        try:
+            _atomic_write_text_safely(out_path, payload, repo_root=repo, label="report output")
+        except _SafeInputError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return EXIT_USAGE
+        print(f"[sequrity] wrote {fmt} report to {out_path}", file=sys.stderr)
+    else:
+        sys.stdout.write(payload)
     return EXIT_PASS
 
 
@@ -6348,6 +8002,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hd.add_argument("--files", nargs="+", help="Explicit relative file paths when --pr is set")
     sp_hd.add_argument("--budget", choices=list(VALID_BUDGETS), default=None, help="Context budget preset: small (<=24K tok), medium (default), or large")
     sp_hd.add_argument("--out", "-o", help="Bundle output path (default: <repo>/sequrity-bundle.md or pr-sequrity-bundle.md)")
+    sp_hd.add_argument(
+        "--report",
+        nargs="?",
+        const=_DEFAULT_REPORT_SENTINEL,
+        default=None,
+        help="Also generate a self-contained HTML security dashboard (default: <repo>/security-report.html)",
+    )
+    sp_hd.add_argument("--baseline", help="Optional legacy baseline JSON file for New vs Baselined lead tracking")
     sp_hd.add_argument("--drop-in", action="store_true", help="Also copy full sequrity.md into repository root")
     sp_hd.add_argument("--with-threat-model", action="store_true", help="Also scaffold starter THREAT-MODEL.md")
     sp_hd.add_argument("--with-config", action="store_true", help="Also scaffold starter .sequrity.toml")
@@ -6431,6 +8093,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="Exit 0 when the scan is inconclusive. The report still says INCONCLUSIVE, never PASS",
     )
     sp_sc.add_argument("--files", nargs="+", help="Scan only explicit relative file paths")
+    sp_sc.add_argument(
+        "--baseline",
+        help="Path to a legacy baseline JSON file; gates evaluate only NEW findings (PR mode loads in-repo baselines strictly from git base ref)",
+    )
+    sp_sc.add_argument(
+        "--save-baseline",
+        help="Atomically save redacted deterministic finding fingerprints to a baseline JSON file (refuses symlinks)",
+    )
     sp_sc.add_argument("--out", "-o", help="Write report to file instead of stdout")
     sp_sc.set_defaults(func=cmd_scan)
 
@@ -6498,6 +8168,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp_vf.add_argument("--repo", help="Optional repository root to verify trace/evidence file existence and line bounds")
     sp_vf.add_argument("--json", action="store_true", help="Emit validation report as JSON")
     sp_vf.set_defaults(func=cmd_validate_findings)
+
+    sp_rep = sub.add_parser(
+        "report",
+        help="Generate a zero-dependency interactive HTML security dashboard (or shields.io badge-json)",
+    )
+    sp_rep.add_argument("repo", nargs="?", default=".")
+    sp_rep.add_argument("--out", "-o", help="Output file path (defaults to stdout; e.g., security-report.html)")
+    sp_rep.add_argument("--format", choices=["html", "badge-json", "json"], default="html")
+    sp_rep.add_argument("--baseline", help="Optional legacy baseline JSON file for New vs Baselined lead tracking")
+    sp_rep.add_argument("--exclude-tests", action="store_true", default=None, help="Skip standard test and fixture paths")
+    sp_rep.add_argument("--ignore-rules", help="Comma-separated rule IDs to skip")
+    sp_rep.add_argument("--only-rules", help="Comma-separated rule IDs to run exclusively")
+    sp_rep.add_argument("--title", help="Optional custom dashboard title")
+    _add_routing_flags(sp_rep)
+    sp_rep.set_defaults(func=cmd_report)
 
     return p
 
