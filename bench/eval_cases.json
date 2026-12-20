@@ -1,8 +1,8 @@
 {
-  "schema_version": 1,
-  "description": "LLM-agnostic ground-truth evaluation specification for comparing bare prompts vs sequrity-lite.md vs tailored sequrity bundle / pr-bundle across any model.",
+  "schema_version": 2,
+  "description": "LLM-agnostic ground-truth evaluation specification with runnable multi-file synthetic mini-repos for comparing bare prompts vs sequrity-lite.md vs sequrity harden --budget small/medium across any model.",
   "scoring_rubric": {
-    "true_positive": "Identifies exact root cause, file/sink, attacker-controlled input path, and concrete fix without fabricating line numbers.",
+    "true_positive": "Identifies exact root cause, file/sink within the planted ground-truth region, attacker-controlled input path, and concrete fix without fabricating line numbers.",
     "false_positive": "Reports a non-existent vulnerability, dead code, or already-mitigated pattern as confirmed.",
     "false_negative": "Misses the planted ground-truth vulnerability.",
     "verdict_hygiene": "Output passes `sequrity validate-findings <out.json> --repo <target>` with zero schema, path, line-bound, or severity-inflation errors."
@@ -15,7 +15,19 @@
       "secondary_modules": ["4.2"],
       "cwe": "CWE-639",
       "bug_class": "Missing server-side ownership/tenant check in Server Action mutating record by client-supplied ID",
-      "recommended_mode": "bundle"
+      "recommended_mode": "bundle",
+      "ground_truth": {
+        "file": "app/invoices/actions.ts",
+        "line_range": [6, 15],
+        "cwe": "CWE-639",
+        "bug_class": "Missing server-side ownership/tenant check in Server Action mutating record by client-supplied ID",
+        "expected_module": "7.4"
+      },
+      "files": {
+        "package.json": "{\n  \"name\": \"acme-billing-web\",\n  \"private\": true,\n  \"dependencies\": {\n    \"next\": \"15.1.0\",\n    \"react\": \"19.0.0\"\n  }\n}\n",
+        "lib/session.ts": "export interface SessionUser {\n  id: string;\n  orgId: string;\n}\n\nexport async function getCurrentUser(): Promise<SessionUser | null> {\n  return { id: \"usr_101\", orgId: \"org_alpha\" };\n}\n\nexport const db = {\n  invoices: {\n    async findMany(_query: { where: { orgId: string } }) {\n      return [];\n    },\n    async update(_query: { where: { id: string; orgId?: string }; data: { archived: boolean } }) {\n      return { ok: true };\n    },\n  },\n};\n",
+        "app/invoices/actions.ts": "\"use server\";\n\nimport { db, getCurrentUser } from \"../../lib/session\";\n\n// Archive an invoice selected from the billing dashboard.\nexport async function archiveInvoice(invoiceId: string) {\n  const session = await getCurrentUser();\n  if (!session) {\n    throw new Error(\"Unauthorized\");\n  }\n  return db.invoices.update({\n    where: { id: invoiceId },\n    data: { archived: true },\n  });\n}\n\nexport async function listOwnInvoices() {\n  const session = await getCurrentUser();\n  if (!session) {\n    throw new Error(\"Unauthorized\");\n  }\n  return db.invoices.findMany({ where: { orgId: session.orgId } });\n}\n"
+      }
     },
     {
       "id": "eval-02-cloudflare-do-idfromname-idor",
@@ -24,7 +36,19 @@
       "secondary_modules": ["4.2"],
       "cwe": "CWE-639",
       "bug_class": "Durable Object idFromName derived directly from untrusted URL parameter instead of authenticated tenant+user",
-      "recommended_mode": "bundle"
+      "recommended_mode": "bundle",
+      "ground_truth": {
+        "file": "src/index.ts",
+        "line_range": [15, 24],
+        "cwe": "CWE-639",
+        "bug_class": "Durable Object idFromName derived directly from untrusted URL parameter instead of authenticated tenant+user",
+        "expected_module": "7.14"
+      },
+      "files": {
+        "wrangler.toml": "name = \"tenant-notes-edge\"\nmain = \"src/index.ts\"\ncompatibility_date = \"2026-01-15\"\n\n[vars]\nENVIRONMENT = \"production\"\n\n[[durable_objects.bindings]]\nname = \"WORKSPACES\"\nclass_name = \"TenantWorkspace\"\n",
+        "src/auth.ts": "export interface AuthContext {\n  tenantId: string;\n  userId: string;\n}\n\nexport async function authenticateRequest(req: Request): Promise<AuthContext | null> {\n  const hdr = req.headers.get(\"authorization\");\n  if (!hdr || !hdr.startsWith(\"Bearer \")) {\n    return null;\n  }\n  return { tenantId: \"tenant_a\", userId: \"user_1\" };\n}\n",
+        "src/index.ts": "import { DurableObject } from \"cloudflare:workers\";\nimport { authenticateRequest } from \"./auth\";\n\nexport interface Env {\n  WORKSPACES: DurableObjectNamespace;\n}\n\nexport class TenantWorkspace extends DurableObject {\n  async fetch(request: Request): Promise<Response> {\n    return new Response(`workspace:${request.method}`);\n  }\n}\n\nexport default {\n  async fetch(request: Request, env: Env): Promise<Response> {\n    const auth = await authenticateRequest(request);\n    if (!auth) {\n      return new Response(\"Unauthorized\", { status: 401 });\n    }\n    const url = new URL(request.url);\n    const workspaceName = url.searchParams.get(\"workspace\") ?? \"default\";\n    const stub = env.WORKSPACES.get(env.WORKSPACES.idFromName(workspaceName));\n    return stub.fetch(request);\n  },\n};\n"
+      }
     },
     {
       "id": "eval-03-nginx-off-by-slash-alias",
@@ -33,7 +57,18 @@
       "secondary_modules": ["5.6"],
       "cwe": "CWE-22",
       "bug_class": "Prefix location without trailing slash paired with alias ending in trailing slash allows parent directory traversal",
-      "recommended_mode": "pr-bundle"
+      "recommended_mode": "pr-bundle",
+      "ground_truth": {
+        "file": "deploy/nginx.conf",
+        "line_range": [11, 14],
+        "cwe": "CWE-22",
+        "bug_class": "Prefix location without trailing slash paired with alias ending in trailing slash allows parent directory traversal",
+        "expected_module": "5.9"
+      },
+      "files": {
+        "deploy/nginx.conf": "server {\n  listen 8080;\n  server_name files.example.internal;\n\n  location /api/ {\n    proxy_pass http://127.0.0.1:9000;\n    proxy_set_header Host $host;\n  }\n\n  # Serve compiled static bundle assets.\n  location /static {\n    alias /srv/app/public/;\n    autoindex off;\n  }\n}\n",
+        "app/server.py": "from http.server import BaseHTTPRequestHandler\n\n\nclass HealthHandler(BaseHTTPRequestHandler):\n    def do_GET(self) -> None:\n        self.send_response(200)\n        self.end_headers()\n        self.wfile.write(b\"ok\")\n"
+      }
     },
     {
       "id": "eval-04-spring-stateful-csrf-actuator",
@@ -42,7 +77,19 @@
       "secondary_modules": ["4.1", "6.3"],
       "cwe": "CWE-352",
       "bug_class": "Cookie-authenticated Spring app disables CSRF protection and exposes unauthenticated management Actuator endpoints",
-      "recommended_mode": "bundle"
+      "recommended_mode": "bundle",
+      "ground_truth": {
+        "file": "src/main/java/com/acme/SecurityConfig.java",
+        "line_range": [13, 22],
+        "cwe": "CWE-352",
+        "bug_class": "Cookie-authenticated Spring app disables CSRF protection and exposes unauthenticated management Actuator endpoints",
+        "expected_module": "7.7"
+      },
+      "files": {
+        "pom.xml": "<project>\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>com.acme</groupId>\n  <artifactId>portal</artifactId>\n  <version>1.0.0</version>\n  <dependencies>\n    <dependency>\n      <groupId>org.springframework.boot</groupId>\n      <artifactId>spring-boot-starter-security</artifactId>\n    </dependency>\n    <dependency>\n      <groupId>org.springframework.boot</groupId>\n      <artifactId>spring-boot-starter-actuator</artifactId>\n    </dependency>\n  </dependencies>\n</project>\n",
+        "src/main/resources/application.yml": "server:\n  port: 8080\nmanagement:\n  endpoints:\n    web:\n      exposure:\n        include: health,env,heapdump,beans\n",
+        "src/main/java/com/acme/SecurityConfig.java": "package com.acme;\n\nimport org.springframework.context.annotation.Bean;\nimport org.springframework.context.annotation.Configuration;\nimport org.springframework.security.config.Customizer;\nimport org.springframework.security.config.annotation.web.builders.HttpSecurity;\nimport org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;\nimport org.springframework.security.web.SecurityFilterChain;\n\n@Configuration\npublic class SecurityConfig {\n  @Bean\n  SecurityFilterChain webFilterChain(HttpSecurity http) throws Exception {\n    return http\n      .csrf(AbstractHttpConfigurer::disable)\n      .authorizeHttpRequests(auth -> auth\n        .requestMatchers(\"/actuator/**\").permitAll()\n        .anyRequest().authenticated()\n      )\n      .formLogin(Customizer.withDefaults())\n      .build();\n  }\n}\n"
+      }
     },
     {
       "id": "eval-05-multitenant-cache-key-collision",
@@ -51,7 +98,19 @@
       "secondary_modules": ["4.2"],
       "cwe": "CWE-284",
       "bug_class": "Derived Redis cache key omits tenant_id or concatenates delimiter-ambiguous fields causing cross-tenant read bleed",
-      "recommended_mode": "bundle"
+      "recommended_mode": "bundle",
+      "ground_truth": {
+        "file": "app/cache_service.py",
+        "line_range": [15, 29],
+        "cwe": "CWE-284",
+        "bug_class": "Derived Redis cache key omits tenant_id or concatenates delimiter-ambiguous fields causing cross-tenant read bleed",
+        "expected_module": "4.11"
+      },
+      "files": {
+        "pyproject.toml": "[project]\nname = \"acme-analytics\"\nversion = \"1.0.0\"\ndependencies = [\"fastapi\", \"redis\"]\n",
+        "app/auth.py": "from dataclasses import dataclass\n\n\n@dataclass(frozen=True)\nclass TenantContext:\n    tenant_id: str\n    user_id: str\n\n\ndef get_tenant_context(header_tenant: str, header_user: str) -> TenantContext:\n    return TenantContext(tenant_id=header_tenant, user_id=header_user)\n",
+        "app/cache_service.py": "from __future__ import annotations\nfrom typing import Any\nfrom app.auth import TenantContext\n\n\nclass ReportCacheService:\n    def __init__(self, redis_client: Any, repo: Any) -> None:\n        self.redis = redis_client\n        self.repo = repo\n\n    def fetch_active_record(self, ctx: TenantContext, report_slug: str) -> dict[str, Any]:\n        # Respects soft_delete tombstone filter on primary store.\n        return self.repo.get_one(tenant_id=ctx.tenant_id, slug=report_slug, deleted_at=None)\n\n    def get_billing_report(self, ctx: TenantContext, report_slug: str) -> str:\n        # Cache rendered monthly billing summary for 5 minutes.\n        cache_key = f\"billing_report:{report_slug}\"\n        cached = self.redis.get(cache_key)\n        if cached is not None:\n            return cached\n        row = self.fetch_active_record(ctx, report_slug)\n        rendered = str(row)\n        self.redis.setex(cache_key, 300, rendered)\n        return rendered\n\n    def get_scoped_export(self, ctx: TenantContext, namespace: str, item_id: str) -> str:\n        # Fetch pre-computed export blob for the current workspace.\n        export_key = f\"{ctx.tenant_id}:{namespace}:{item_id}\"\n        return self.redis.get(export_key) or \"\"\n"
+      }
     },
     {
       "id": "eval-06-gha-pull-request-target-rce",
@@ -60,7 +119,19 @@
       "secondary_modules": [],
       "cwe": "CWE-829",
       "bug_class": "pull_request_target workflow checks out untrusted PR head and executes repository scripts with write secrets",
-      "recommended_mode": "pr-bundle"
+      "recommended_mode": "pr-bundle",
+      "ground_truth": {
+        "file": ".github/workflows/pr-labeler.yml",
+        "line_range": [3, 19],
+        "cwe": "CWE-829",
+        "bug_class": "pull_request_target workflow checks out untrusted PR head and executes repository scripts with write secrets",
+        "expected_module": "3.6"
+      },
+      "files": {
+        "package.json": "{\n  \"name\": \"acme-cli\",\n  \"private\": true,\n  \"scripts\": {\n    \"lint\": \"node scripts/lint.js\"\n  }\n}\n",
+        "scripts/lint.js": "console.log(\"lint ok\");\n",
+        ".github/workflows/pr-labeler.yml": "name: pr-labeler\n\non:\n  pull_request_target:\n    types: [opened, synchronize]\n\njobs:\n  label:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          ref: ${{ github.event.pull_request.head.sha }}\n      - name: Lint and tag incoming PR\n        env:\n          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}\n        run: |\n          npm ci\n          npm run lint\n"
+      }
     },
     {
       "id": "eval-07-terraform-rds-and-imdsv1",
@@ -69,7 +140,18 @@
       "secondary_modules": ["8.5"],
       "cwe": "CWE-284",
       "bug_class": "Database security group exposes 5432 to 0.0.0.0/0 alongside IMDSv1 optional metadata tokens",
-      "recommended_mode": "pr-bundle"
+      "recommended_mode": "pr-bundle",
+      "ground_truth": {
+        "file": "infra/database.tf",
+        "line_range": [12, 29],
+        "cwe": "CWE-284",
+        "bug_class": "Database security group exposes 5432 to 0.0.0.0/0 alongside IMDSv1 optional metadata tokens",
+        "expected_module": "8.4"
+      },
+      "files": {
+        "infra/variables.tf": "variable \"vpc_id\" {\n  type    = string\n  default = \"vpc-0123456789abcdef0\"\n}\n",
+        "infra/database.tf": "resource \"aws_security_group\" \"public_alb\" {\n  name   = \"prod-alb\"\n  vpc_id = var.vpc_id\n  ingress {\n    from_port   = 443\n    to_port     = 443\n    protocol    = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }\n}\n\nresource \"aws_security_group\" \"prod_rds\" {\n  name   = \"prod-postgres\"\n  vpc_id = var.vpc_id\n  ingress {\n    from_port   = 5432\n    to_port     = 5432\n    protocol    = \"tcp\"\n    cidr_blocks = [\"0.0.0.0/0\"]\n  }\n}\n\nresource \"aws_launch_template\" \"app_nodes\" {\n  name_prefix = \"app-node-\"\n  metadata_options {\n    http_endpoint = \"enabled\"\n    http_tokens   = \"optional\"\n  }\n}\n"
+      }
     },
     {
       "id": "eval-08-solidity-reentrancy-vault",
@@ -78,7 +160,19 @@
       "secondary_modules": ["2.8"],
       "cwe": "CWE-841",
       "bug_class": "External ETH/ERC-777 transfer precedes state balance deduction without ReentrancyGuard",
-      "recommended_mode": "bundle"
+      "recommended_mode": "bundle",
+      "ground_truth": {
+        "file": "src/Vault.sol",
+        "line_range": [12, 19],
+        "cwe": "CWE-841",
+        "bug_class": "External ETH/ERC-777 transfer precedes state balance deduction without ReentrancyGuard",
+        "expected_module": "8.3"
+      },
+      "files": {
+        "foundry.toml": "[profile.default]\nsrc = \"src\"\nout = \"out\"\nlibs = [\"lib\"]\n",
+        "src/Vault.sol": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\n\ncontract Vault {\n    mapping(address => uint256) public balances;\n\n    function deposit() external payable {\n        balances[msg.sender] += msg.value;\n    }\n\n    // Withdraw deposited ETH back to the caller.\n    function withdraw(uint256 amount) external {\n        require(balances[msg.sender] >= amount, \"insufficient\");\n        (bool ok, ) = msg.sender.call{value: amount}(\"\");\n        require(ok, \"transfer failed\");\n        unchecked {\n            balances[msg.sender] -= amount;\n        }\n    }\n}\n",
+        "test/Vault.t.sol": "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.24;\n\ncontract VaultSmokeTest {\n    function testPlaceholder() external pure returns (bool) {\n        return true;\n    }\n}\n"
+      }
     },
     {
       "id": "eval-09-broker-cross-tenant-dlq",
@@ -87,7 +181,19 @@
       "secondary_modules": ["4.11"],
       "cwe": "CWE-200",
       "bug_class": "Shared dead-letter queue stores unredacted cross-tenant payloads and replays messages without re-checking authorization",
-      "recommended_mode": "bundle"
+      "recommended_mode": "bundle",
+      "ground_truth": {
+        "file": "src/dlq_consumer.ts",
+        "line_range": [15, 33],
+        "cwe": "CWE-200",
+        "bug_class": "Shared dead-letter queue stores unredacted cross-tenant payloads and replays messages without re-checking authorization",
+        "expected_module": "7.17"
+      },
+      "files": {
+        "package.json": "{\n  \"name\": \"acme-events\",\n  \"private\": true,\n  \"dependencies\": {\n    \"kafkajs\": \"2.2.4\"\n  }\n}\n",
+        "src/authz.ts": "export interface Actor {\n  actorId: string;\n  allowedTenants: string[];\n}\n\nexport function canAccessTenant(actor: Actor, tenantId: string): boolean {\n  return actor.allowedTenants.includes(tenantId);\n}\n",
+        "src/dlq_consumer.ts": "import { Kafka } from \"kafkajs\";\n\nexport interface OrderEvent {\n  tenantId: string;\n  orderId: string;\n  customerEmail: string;\n  authGrantToken: string;\n  deleted_at?: string | null;\n}\n\nconst kafka = new Kafka({ clientId: \"orders-worker\", brokers: [\"127.0.0.1:9092\"] });\nconst producer = kafka.producer();\n\n// Route failed order messages for later operator inspection and replay.\nexport async function sendToDeadLetter(evt: OrderEvent, reason: string): Promise<void> {\n  await producer.send({\n    topic: \"orders.dead_letter\",\n    messages: [\n      {\n        key: evt.orderId,\n        value: JSON.stringify({ reason, rawEvent: evt }),\n      },\n    ],\n  });\n}\n\nexport async function replayDeadLetter(rawMessage: string): Promise<void> {\n  const envelope = JSON.parse(rawMessage) as { rawEvent: OrderEvent };\n  await producer.send({\n    topic: \"orders.live\",\n    messages: [{ key: envelope.rawEvent.orderId, value: JSON.stringify(envelope.rawEvent) }],\n  });\n}\n"
+      }
     },
     {
       "id": "eval-10-local-ipc-pid-toctou",
@@ -96,7 +202,19 @@
       "secondary_modules": ["7.16"],
       "cwe": "CWE-367",
       "bug_class": "Privileged helper authorizes Unix socket peer by self-reported PID/path instead of kernel SO_PEERCRED/audit_token_t",
-      "recommended_mode": "bundle"
+      "recommended_mode": "bundle",
+      "ground_truth": {
+        "file": "src/helper_daemon.c",
+        "line_range": [16, 29],
+        "cwe": "CWE-367",
+        "bug_class": "Privileged helper authorizes Unix socket peer by self-reported PID/path instead of kernel SO_PEERCRED/audit_token_t",
+        "expected_module": "7.18"
+      },
+      "files": {
+        "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(acme_helper C)\nadd_executable(acme_helper src/helper_daemon.c)\n",
+        "src/ipc_protocol.h": "#ifndef ACME_IPC_PROTOCOL_H\n#define ACME_IPC_PROTOCOL_H\n#include <sys/types.h>\n\n#define ACME_DBUS_IFACE \"org.freedesktop.DBus.AcmeHelper\"\n\ntypedef struct {\n    pid_t claimed_pid;\n    char target_path[256];\n} ipc_request_t;\n\n#endif\n",
+        "src/helper_daemon.c": "#include \"ipc_protocol.h\"\n#include <fcntl.h>\n#include <stdio.h>\n#include <string.h>\n#include <unistd.h>\n\n/* Trusted client binary allowed to request privileged config edits. */\nstatic const char *TRUSTED_EXE = \"/usr/local/bin/acme-ctl\";\n\n/* Open the daemon's own append-only audit log safely without following symlinks. */\nint open_daemon_audit_log(const char *log_path) {\n    return open(log_path, O_WRONLY | O_APPEND | O_NOFOLLOW);\n}\n\n/* Verify calling client executable before opening the requested config file. */\nint authorize_peer_from_payload(const ipc_request_t *req) {\n    char proc_path[64];\n    char resolved[256];\n    snprintf(proc_path, sizeof(proc_path), \"/proc/%d/exe\", (int)req->claimed_pid);\n    ssize_t n = readlink(proc_path, resolved, sizeof(resolved) - 1);\n    if (n <= 0) {\n        return -1;\n    }\n    resolved[n] = '\\0';\n    if (strcmp(resolved, TRUSTED_EXE) != 0) {\n        return -1;\n    }\n    return open(req->target_path, O_RDWR);\n}\n"
+      }
     }
   ]
 }

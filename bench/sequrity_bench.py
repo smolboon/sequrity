@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Offline empirical precision, recall, routing & adversarial benchmark for sequrity.
+"""Offline empirical precision, recall, routing, adversarial & scale benchmark for sequrity.
 
 Python 3.10+ stdlib only. Zero network calls. Zero external dependencies.
 
 Suites:
-  A. Static Pre-Scanner Precision & Recall (48 realistic production-shaped cases:
-     24 vulnerable + 24 clean patterns across 12 stacks).
+  A. Static Pre-Scanner Precision & Recall (56 realistic production-shaped cases
+     on the 40-rule catalog, plus optional guarded cases for v1.5.0 rules).
   B. Adaptive Router, Context Reduction & Monorepo Signal Hygiene (8 realistic repos).
   C. Mechanical Findings Validator Adversarial Gate (12 valid + adversarial payloads).
+  D. Enterprise Scale & Latency Stress Test (500-file polyglot monorepo benchmarking
+     scan, profile, bundle, pr-bundle, doctor, and harden --dry-run).
 
 Usage:
   python3 bench/sequrity_bench.py
@@ -18,6 +20,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import sys
@@ -41,10 +45,10 @@ def _write(base: Path, rel: str, content: str) -> Path:
 
 
 def _scanner_cases() -> list[dict[str, Any]]:
-    """48 realistic production-shaped benchmark cases (24 vulnerable, 24 clean)."""
+    """56 realistic production-shaped benchmark cases (28 vulnerable, 28 clean)."""
     fake_aws = "AKIA" + "BENCHMARK0123456"
     return [
-        # --- 24 VULNERABLE CASES (TRUE POSITIVES) ---
+        # --- 28 VULNERABLE CASES (TRUE POSITIVES) ---
         {
             "id": "vuln-tf-rds-5432",
             "stack": "terraform",
@@ -365,7 +369,44 @@ def _scanner_cases() -> list[dict[str, Any]]:
                 "contracts/Treasury.sol": "pragma solidity ^0.8.24;\ncontract Treasury { function sweep() external { require(tx.origin == msg.sender); } }\n",
             },
         },
-        # --- 24 CLEAN PRODUCTION CASES (TRUE NEGATIVES -> MUST BE 0 FP) ---
+        {
+            "id": "vuln-tls-disabled-node-python",
+            "stack": "tls-node-python",
+            "expected_rules": ["SEQ-TLS-001"],
+            "files": {
+                "src/http.ts": "const agent = new https.Agent({ rejectUnauthorized: false });\n",
+                "src/fetch.py": "r = requests.get('https://internal.example.com', verify=False)\n",
+            },
+        },
+        {
+            "id": "vuln-weak-jwt-and-django-insecure-secret",
+            "stack": "auth-secrets",
+            "expected_rules": ["SEQ-AUTH-002"],
+            "files": {
+                "app/settings.py": 'SECRET_KEY = "django-insecure-bench1234567890"\n',
+                "app/auth.ts": 'const token = jwt.sign({ sub: user.id }, "changeme");\n',
+            },
+        },
+        {
+            "id": "vuln-k8s-hostnetwork-and-sysadmin-cap",
+            "stack": "kubernetes",
+            "expected_rules": ["SEQ-K8S-002"],
+            "files": {
+                "k8s/pod.yaml": (
+                    "apiVersion: v1\nkind: Pod\nspec:\n  hostNetwork: true\n  containers:\n"
+                    "    - name: app\n      securityContext:\n        capabilities:\n          add:\n            - SYS_ADMIN\n"
+                )
+            },
+        },
+        {
+            "id": "vuln-nextjs-svg-without-csp",
+            "stack": "nextjs-react",
+            "expected_rules": ["SEQ-NEXT-001"],
+            "files": {
+                "next.config.mjs": "export default {\n  images: {\n    dangerouslyAllowSVG: true,\n  },\n};\n",
+            },
+        },
+        # --- 28 CLEAN PRODUCTION CASES (TRUE NEGATIVES -> MUST BE 0 FP) ---
         {
             "id": "clean-tf-alb-443-80-and-egress",
             "stack": "terraform",
@@ -717,7 +758,305 @@ def _scanner_cases() -> list[dict[str, Any]]:
                 "scripts/tool.py": "subprocess.run('make build', shell=True)  # sequrity-ignore: SEQ-PY-001\n",
             },
         },
+        {
+            "id": "clean-tls-verified-node-python",
+            "stack": "tls-node-python",
+            "expected_rules": [],
+            "files": {
+                "src/http.ts": "// Never set rejectUnauthorized: false in prod\nconst agent = new https.Agent({ rejectUnauthorized: true });\n",
+                "src/fetch.py": "r = requests.get('https://api.example.com', verify=True)\n",
+            },
+        },
+        {
+            "id": "clean-env-loaded-signing-secret",
+            "stack": "auth-secrets",
+            "expected_rules": [],
+            "files": {
+                "app/settings.py": "SECRET_KEY = os.environ['SECRET_KEY']\n",
+                "app/auth.ts": "const token = jwt.sign({ sub: user.id }, process.env.JWT_SECRET!);\n",
+            },
+        },
+        {
+            "id": "clean-k8s-drop-all-capabilities",
+            "stack": "kubernetes",
+            "expected_rules": [],
+            "files": {
+                "k8s/pod.yaml": (
+                    "apiVersion: v1\nkind: Pod\nspec:\n  hostNetwork: false\n  containers:\n"
+                    "    - name: app\n      securityContext:\n        allowPrivilegeEscalation: false\n"
+                    "        capabilities:\n          drop:\n            - ALL\n"
+                )
+            },
+        },
+        {
+            "id": "clean-nextjs-svg-with-sandbox-csp",
+            "stack": "nextjs-react",
+            "expected_rules": [],
+            "files": {
+                "next.config.mjs": (
+                    "export default {\n"
+                    "  images: {\n"
+                    "    dangerouslyAllowSVG: true,\n"
+                    "    contentDispositionType: 'attachment',\n"
+                    "    contentSecurityPolicy: \"default-src 'self'; script-src 'none'; sandbox;\",\n"
+                    "  },\n"
+                    "};\n"
+                )
+            },
+        },
+        *_optional_v150_scanner_cases(),
     ]
+
+
+def _optional_v150_scanner_cases() -> list[dict[str, Any]]:
+    """Guarded TP/TN pairs for v1.5.0 rules; auto-enabled once present in rule catalog."""
+    catalog = cli.get_all_rule_catalog()
+    candidates: list[tuple[str, list[dict[str, Any]]]] = [
+        (
+            "SEQ-PY-005",
+            [
+                {
+                    "id": "vuln-py-dynamic-eval",
+                    "stack": "python",
+                    "expected_rules": ["SEQ-PY-005"],
+                    "files": {"app/calc.py": "def run_expr(user_expr: str):\n    return eval(user_expr)\n"},
+                },
+                {
+                    "id": "clean-py-literal-eval",
+                    "stack": "python",
+                    "expected_rules": [],
+                    "files": {"app/calc.py": "import ast\ndef parse_expr(raw: str):\n    return ast.literal_eval(raw)\n"},
+                },
+            ],
+        ),
+        (
+            "SEQ-JS-002",
+            [
+                {
+                    "id": "vuln-js-new-function",
+                    "stack": "web-js",
+                    "expected_rules": ["SEQ-JS-002"],
+                    "files": {"src/calc.ts": 'export function run(code: string) {\n  return new Function("x", code);\n}\n'},
+                },
+                {
+                    "id": "clean-js-execfile",
+                    "stack": "web-js",
+                    "expected_rules": [],
+                    "files": {
+                        "src/calc.ts": (
+                            'import { execFile } from "node:child_process";\n'
+                            'export function listDir(dir: string) {\n'
+                            '  return execFile("/bin/ls", [dir]);\n'
+                            "}\n"
+                        )
+                    },
+                },
+            ],
+        ),
+        (
+            "SEQ-GRAPHQL-001",
+            [
+                {
+                    "id": "vuln-graphql-introspection-forced",
+                    "stack": "graphql",
+                    "expected_rules": ["SEQ-GRAPHQL-001"],
+                    "files": {
+                        "src/gql.ts": (
+                            "const server = new ApolloServer({\n"
+                            "  typeDefs,\n"
+                            "  resolvers,\n"
+                            "  introspection: true,\n"
+                            "});\n"
+                        )
+                    },
+                },
+                {
+                    "id": "clean-graphql-introspection-env-gated",
+                    "stack": "graphql",
+                    "expected_rules": [],
+                    "files": {
+                        "src/gql.ts": (
+                            "const server = new ApolloServer({\n"
+                            "  typeDefs,\n"
+                            "  resolvers,\n"
+                            '  introspection: process.env.NODE_ENV !== "production",\n'
+                            "});\n"
+                        )
+                    },
+                },
+            ],
+        ),
+        (
+            "SEQ-IAC-003",
+            [
+                {
+                    "id": "vuln-tf-unencrypted-rds",
+                    "stack": "terraform",
+                    "expected_rules": ["SEQ-IAC-003"],
+                    "files": {
+                        "infra/db.tf": (
+                            'resource "aws_db_instance" "main" {\n'
+                            '  engine = "postgres"\n'
+                            "  storage_encrypted = false\n"
+                            "}\n"
+                        )
+                    },
+                },
+                {
+                    "id": "clean-tf-encrypted-rds",
+                    "stack": "terraform",
+                    "expected_rules": [],
+                    "files": {
+                        "infra/db.tf": (
+                            'resource "aws_db_instance" "main" {\n'
+                            '  engine = "postgres"\n'
+                            "  storage_encrypted = true\n"
+                            "}\n"
+                        )
+                    },
+                },
+            ],
+        ),
+        (
+            "SEQ-OAUTH-001",
+            [
+                {
+                    "id": "vuln-oauth-insecure-session-cookie",
+                    "stack": "python",
+                    "expected_rules": ["SEQ-OAUTH-001"],
+                    "files": {"app/settings.py": "SESSION_COOKIE_HTTPONLY = False\nSESSION_COOKIE_SECURE = False\n"},
+                },
+                {
+                    "id": "clean-oauth-secure-session-cookie",
+                    "stack": "python",
+                    "expected_rules": [],
+                    "files": {"app/settings.py": "SESSION_COOKIE_HTTPONLY = True\nSESSION_COOKIE_SECURE = True\n"},
+                },
+            ],
+        ),
+        (
+            "SEQ-MCP-001",
+            [
+                {
+                    "id": "vuln-mcp-bind-all-interfaces",
+                    "stack": "ai-mcp",
+                    "expected_rules": ["SEQ-MCP-001"],
+                    "files": {"src/mcp_server.py": 'def start(app):\n    uvicorn.run(app, host="0.0.0.0", port=8000)\n'},
+                },
+                {
+                    "id": "clean-mcp-bind-loopback",
+                    "stack": "ai-mcp",
+                    "expected_rules": [],
+                    "files": {"src/mcp_server.py": 'def start(app):\n    uvicorn.run(app, host="127.0.0.1", port=8000)\n'},
+                },
+            ],
+        ),
+        (
+            "SEQ-SUPPLY-001",
+            [
+                {
+                    "id": "vuln-supply-extra-index-url",
+                    "stack": "python",
+                    "expected_rules": ["SEQ-SUPPLY-001"],
+                    "files": {
+                        "requirements.txt": "--extra-index-url https://internal.example.com/simple\nrequests==2.32.3\n"
+                    },
+                },
+                {
+                    "id": "clean-supply-primary-index",
+                    "stack": "python",
+                    "expected_rules": [],
+                    "files": {
+                        "requirements.txt": "--index-url https://pypi.org/simple\nrequests==2.32.3\n"
+                    },
+                },
+            ],
+        ),
+        (
+            "SEQ-SQL-002",
+            [
+                {
+                    "id": "vuln-sql-python-fstring",
+                    "stack": "python",
+                    "expected_rules": ["SEQ-SQL-002"],
+                    "files": {
+                        "app/repo.py": 'def get_user(cur, uid: str):\n    return cur.execute(f"SELECT id FROM users WHERE id = {uid}")\n'
+                    },
+                },
+                {
+                    "id": "clean-sql-python-parameterized",
+                    "stack": "python",
+                    "expected_rules": [],
+                    "files": {
+                        "app/repo.py": 'def get_user(cur, uid: str):\n    return cur.execute("SELECT id FROM users WHERE id = %s", (uid,))\n'
+                    },
+                },
+            ],
+        ),
+        (
+            "SEQ-XML-001",
+            [
+                {
+                    "id": "vuln-xml-resolve-entities",
+                    "stack": "python",
+                    "expected_rules": ["SEQ-XML-001"],
+                    "files": {
+                        "app/xml_parse.py": "from lxml import etree\nparser = etree.XMLParser(resolve_entities=True)\n"
+                    },
+                },
+                {
+                    "id": "clean-xml-entities-disabled",
+                    "stack": "python",
+                    "expected_rules": [],
+                    "files": {
+                        "app/xml_parse.py": "from lxml import etree\nparser = etree.XMLParser(resolve_entities=False, no_network=True)\n"
+                    },
+                },
+            ],
+        ),
+        (
+            "SEQ-WEB3-002",
+            [
+                {
+                    "id": "vuln-solidity-unprotected-initialize",
+                    "stack": "solidity",
+                    "expected_rules": ["SEQ-WEB3-002"],
+                    "files": {
+                        "contracts/Vault.sol": (
+                            "pragma solidity ^0.8.24;\n"
+                            "contract Vault {\n"
+                            "    address public owner;\n"
+                            "    function initialize(address _owner) external {\n"
+                            "        owner = _owner;\n"
+                            "    }\n"
+                            "}\n"
+                        )
+                    },
+                },
+                {
+                    "id": "clean-solidity-protected-initialize",
+                    "stack": "solidity",
+                    "expected_rules": [],
+                    "files": {
+                        "contracts/Vault.sol": (
+                            "pragma solidity ^0.8.24;\n"
+                            "contract Vault {\n"
+                            "    address public owner;\n"
+                            "    function initialize(address _owner) external initializer {\n"
+                            "        owner = _owner;\n"
+                            "    }\n"
+                            "}\n"
+                        )
+                    },
+                },
+            ],
+        ),
+    ]
+    extra: list[dict[str, Any]] = []
+    for rule_id, pair in candidates:
+        if rule_id in catalog:
+            extra.extend(pair)
+    return extra
 
 
 def run_suite_a() -> dict[str, Any]:
@@ -758,6 +1097,8 @@ def run_suite_a() -> dict[str, Any]:
     f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) else 0.0
     return {
         "cases": len(cases),
+        "vuln_cases": sum(1 for c in cases if c["expected_rules"]),
+        "clean_cases": sum(1 for c in cases if not c["expected_rules"]),
         "tp": tp,
         "fp": fp,
         "fn": fn,
@@ -980,9 +1321,11 @@ def run_suite_b() -> dict[str, Any]:
 
 def run_suite_c() -> dict[str, Any]:
     with tempfile.TemporaryDirectory() as td:
-        repo = Path(td)
+        base = Path(td)
+        repo = base / "repo"
+        repo.mkdir()
         _write(repo, "src/auth.py", "def verify(tok):\n    return True\n")
-        outside = Path(td) / "outside.txt"
+        outside = base / "outside.txt"
         outside.write_text("secret\n", encoding="utf-8")
         os.symlink(outside, repo / "src/link.py")
 
@@ -1055,8 +1398,356 @@ def run_suite_c() -> dict[str, Any]:
     }
 
 
+def _populate_enterprise_monorepo(repo: Path) -> dict[str, int]:
+    """Generate a realistic clean 500-file polyglot monorepo across 8 stacks."""
+    counts = {
+        "python": 0,
+        "ts_react": 0,
+        "go": 0,
+        "rust": 0,
+        "terraform": 0,
+        "k8s": 0,
+        "nginx": 0,
+        "github_actions": 0,
+    }
+
+    # 1. Python (100 files)
+    _write(
+        repo,
+        "pyproject.toml",
+        '[project]\nname = "acme-platform"\nversion = "1.0.0"\ndependencies = ["uvicorn"]\n',
+    )
+    counts["python"] += 1
+    for i in range(99):
+        _write(
+            repo,
+            f"services/py/worker_{i:03d}.py",
+            f'"""Clean domain service module {i}."""\n'
+            "from __future__ import annotations\n"
+            "import json\n"
+            "import os\n\n"
+            f"SERVICE_ENV_{i} = os.environ.get('APP_ENV', 'production')\n\n"
+            f"def compute_digest_{i}(records: list[dict[str, int]]) -> str:\n"
+            f'    total = sum(int(item.get("amount", 0)) for item in records)\n'
+            f'    return json.dumps({{"worker": {i}, "total": total, "env": SERVICE_ENV_{i}}})\n',
+        )
+        counts["python"] += 1
+
+    # 2. TypeScript / React (120 files)
+    _write(
+        repo,
+        "web/package.json",
+        '{"name":"acme-web","private":true,"dependencies":{"react":"19.0.0","react-dom":"19.0.0"}}\n',
+    )
+    counts["ts_react"] += 1
+    for i in range(119):
+        if i % 4 == 0:
+            _write(
+                repo,
+                f"web/src/components/Article{i:03d}.tsx",
+                "import React from 'react';\n"
+                "import DOMPurify from 'dompurify';\n"
+                f"export function Article{i:03d}({{ html }}: {{ html: string }}) {{\n"
+                "  return <article dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html) }} />;\n"
+                "}\n",
+            )
+        else:
+            _write(
+                repo,
+                f"web/src/components/Panel{i:03d}.tsx",
+                "import React from 'react';\n"
+                f"export function Panel{i:03d}({{ title, count }}: {{ title: string; count: number }}) {{\n"
+                '  return <section className="panel"><h3>{title}</h3><span>{count}</span></section>;\n'
+                "}\n",
+            )
+        counts["ts_react"] += 1
+
+    # 3. Go (80 files)
+    _write(repo, "services/go/go.mod", "module example.com/acme/services\ngo 1.23\n")
+    counts["go"] += 1
+    for i in range(79):
+        _write(
+            repo,
+            f"services/go/pkg/svc{i:03d}/tls_client.go",
+            f"package svc{i:03d}\n\n"
+            'import "crypto/tls"\n\n'
+            "func HardenedTLSConfig() *tls.Config {\n"
+            "    return &tls.Config{\n"
+            "        MinVersion:         tls.VersionTLS13,\n"
+            "        InsecureSkipVerify: false,\n"
+            "    }\n"
+            "}\n",
+        )
+        counts["go"] += 1
+
+    # 4. Rust (60 files)
+    _write(
+        repo,
+        "crates/core/Cargo.toml",
+        '[package]\nname = "acme-core"\nversion = "0.1.0"\nedition = "2021"\n',
+    )
+    counts["rust"] += 1
+    for i in range(59):
+        _write(
+            repo,
+            f"crates/core/src/mod_{i:03d}.rs",
+            f"pub fn decode_frame_{i}(bytes: [u8; 4]) -> u32 {{\n"
+            "    u32::from_be_bytes(bytes)\n"
+            "}\n",
+        )
+        counts["rust"] += 1
+
+    # 5. Terraform (45 files)
+    for i in range(45):
+        _write(
+            repo,
+            f"infra/terraform/mod_{i:03d}/main.tf",
+            f'resource "aws_security_group" "alb_{i}" {{\n'
+            f'  name = "public-alb-{i}"\n'
+            "  ingress {\n"
+            "    from_port   = 443\n"
+            "    to_port     = 443\n"
+            '    protocol    = "tcp"\n'
+            '    cidr_blocks = ["0.0.0.0/0"]\n'
+            "  }\n"
+            "  egress {\n"
+            "    from_port   = 0\n"
+            "    to_port     = 0\n"
+            '    protocol    = "-1"\n'
+            '    cidr_blocks = ["0.0.0.0/0"]\n'
+            "  }\n"
+            "}\n"
+            f'resource "aws_launch_template" "web_{i}" {{\n'
+            "  metadata_options {\n"
+            '    http_tokens = "required"\n'
+            "  }\n"
+            "}\n"
+            f'resource "aws_db_instance" "db_{i}" {{\n'
+            '  engine            = "postgres"\n'
+            "  storage_encrypted = true\n"
+            "}\n",
+        )
+        counts["terraform"] += 1
+
+    # 6. Kubernetes (45 files)
+    for i in range(45):
+        _write(
+            repo,
+            f"k8s/services/deploy_{i:03d}.yaml",
+            "apiVersion: apps/v1\n"
+            "kind: Deployment\n"
+            "metadata:\n"
+            f"  name: svc-{i:03d}\n"
+            "spec:\n"
+            "  template:\n"
+            "    spec:\n"
+            "      hostNetwork: false\n"
+            "      containers:\n"
+            "        - name: app\n"
+            "          securityContext:\n"
+            "            privileged: false\n"
+            "            runAsNonRoot: true\n"
+            "            allowPrivilegeEscalation: false\n"
+            "            capabilities:\n"
+            "              drop:\n"
+            "                - ALL\n",
+        )
+        counts["k8s"] += 1
+
+    # 7. Nginx (30 files)
+    for i in range(30):
+        _write(
+            repo,
+            f"deploy/nginx/site_{i:03d}.nginx",
+            "server {\n"
+            f"  location /assets-{i:03d}/ {{\n"
+            f"    alias /srv/public/assets-{i:03d}/;\n"
+            "  }\n"
+            f"  location /legacy-{i:03d}/ {{\n"
+            "    return 301 https://$host$request_uri;\n"
+            "  }\n"
+            f"  location /api-{i:03d}/ {{\n"
+            "    proxy_pass http://127.0.0.1:8080;\n"
+            "  }\n"
+            "}\n",
+        )
+        counts["nginx"] += 1
+
+    # 8. GitHub Actions (20 files)
+    for i in range(20):
+        _write(
+            repo,
+            f".github/workflows/ci_{i:03d}.yml",
+            f"name: ci-{i:03d}\n"
+            "on: pull_request\n"
+            "permissions: {}\n"
+            "jobs:\n"
+            "  verify:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    permissions:\n"
+            "      contents: read\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1\n"
+            "        with:\n"
+            "          persist-credentials: false\n"
+            '      - run: echo "ok"\n',
+        )
+        counts["github_actions"] += 1
+
+    return counts
+
+
+def run_suite_d() -> dict[str, Any]:
+    """Suite D: Enterprise Scale & Latency Stress Test (500-file polyglot monorepo)."""
+    parts, modules = cli.parse_playbook_sections(PLAYBOOK)
+    full_bytes = PLAYBOOK.stat().st_size
+    max_scan_ms = 2500.0
+    min_full_reduction_pct = 65.0
+    min_pr_reduction_pct = 85.0
+
+    with tempfile.TemporaryDirectory() as td:
+        repo = Path(td)
+        stack_counts = _populate_enterprise_monorepo(repo)
+        total_files = sum(stack_counts.values())
+
+        # 1. scan
+        t0 = time.perf_counter()
+        scan_res = cli.run_static_scan(repo)
+        scan_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        # 2. profile
+        t0 = time.perf_counter()
+        prof = cli.scan_repo(repo, org_tier="enterprise")
+        profile_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        # 3. bundle
+        t0 = time.perf_counter()
+        fw = cli.detect_framework_defaults(repo)
+        bundle = cli.build_bundle(
+            prof,
+            parts,
+            modules,
+            include_all_passes=True,
+            lite_core=True,
+            framework_defaults_md=fw["markdown"] or None,
+        )
+        bundle_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        bundle_bytes = len(bundle.encode("utf-8"))
+        full_reduction_pct = round((1.0 - bundle_bytes / full_bytes) * 100.0, 1)
+
+        # 4. pr-bundle (2-file PR slice)
+        pr_files = ["services/py/worker_000.py", "deploy/nginx/site_000.nginx"]
+        t0 = time.perf_counter()
+        pr_prof = cli.scan_repo(
+            repo,
+            org_tier="enterprise",
+            only_files=pr_files,
+            include_tier_baseline=False,
+        )
+        pr_fw = cli.detect_framework_defaults(repo, only_files=pr_files, target="PR change")
+        pr_bundle = cli.build_bundle(
+            pr_prof,
+            parts,
+            modules,
+            include_all_passes=True,
+            lite_core=True,
+            prompt_letter="B",
+            pr_mode=True,
+            framework_defaults_md=pr_fw["markdown"] or None,
+        )
+        pr_bundle_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        pr_bundle_bytes = len(pr_bundle.encode("utf-8"))
+        pr_reduction_pct = round((1.0 - pr_bundle_bytes / full_bytes) * 100.0, 1)
+
+        # 5. doctor
+        t0 = time.perf_counter()
+        doctor_res = cli.doctor_repo(repo, org_tier="enterprise")
+        doctor_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        # 6. harden --dry-run
+        out_buf, err_buf = io.StringIO(), io.StringIO()
+        t0 = time.perf_counter()
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            rc_harden = cli.main(["harden", str(repo), "--playbook", str(PLAYBOOK), "--dry-run", "--json"])
+        harden_dry_run_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        harden_data: dict[str, Any] = {}
+        harden_parse_err = ""
+        try:
+            harden_data = json.loads(out_buf.getvalue())
+        except Exception as exc:
+            harden_parse_err = str(exc)
+
+        dry_run_wrote_bundle = (repo / "sequrity-bundle.md").exists()
+
+    failures: list[dict[str, Any]] = []
+    if total_files != 500:
+        failures.append({"check": "file_count", "expected": 500, "got": total_files})
+    if scan_res["files_scanned"] != total_files:
+        failures.append({"check": "files_scanned", "expected": total_files, "got": scan_res["files_scanned"]})
+    if scan_res["total_findings"] != 0:
+        failures.append({
+            "check": "false_positives",
+            "expected": 0,
+            "got": scan_res["total_findings"],
+            "sample": scan_res["findings"][:5],
+        })
+    if scan_ms >= max_scan_ms:
+        failures.append({"check": "scan_latency_ms", "max": max_scan_ms, "got": scan_ms})
+    if full_reduction_pct <= min_full_reduction_pct:
+        failures.append({"check": "full_reduction_pct", "min": min_full_reduction_pct, "got": full_reduction_pct})
+    if pr_reduction_pct <= min_pr_reduction_pct:
+        failures.append({"check": "pr_reduction_pct", "min": min_pr_reduction_pct, "got": pr_reduction_pct})
+    if doctor_res["static_findings"]["total"] != 0:
+        failures.append({"check": "doctor_false_positives", "expected": 0, "got": doctor_res["static_findings"]["total"]})
+    if rc_harden != 0 or harden_parse_err or not harden_data.get("dry_run") or dry_run_wrote_bundle:
+        failures.append({
+            "check": "harden_dry_run",
+            "rc": rc_harden,
+            "parse_err": harden_parse_err,
+            "wrote_bundle": dry_run_wrote_bundle,
+            "stderr": err_buf.getvalue()[:200],
+        })
+
+    return {
+        "files": total_files,
+        "files_scanned": scan_res["files_scanned"],
+        "stacks": stack_counts,
+        "false_positives": scan_res["total_findings"],
+        "timings_ms": {
+            "scan": scan_ms,
+            "profile": profile_ms,
+            "bundle": bundle_ms,
+            "pr_bundle": pr_bundle_ms,
+            "doctor": doctor_ms,
+            "harden_dry_run": harden_dry_run_ms,
+        },
+        "thresholds": {
+            "max_scan_ms": max_scan_ms,
+            "min_full_reduction_pct": min_full_reduction_pct,
+            "min_pr_reduction_pct": min_pr_reduction_pct,
+            "max_false_positives": 0,
+        },
+        "modules_routed": len(prof["all_modules"]),
+        "bundle_kb": round(bundle_bytes / 1024.0, 1),
+        "full_reduction_pct": full_reduction_pct,
+        "pr_bundle_kb": round(pr_bundle_bytes / 1024.0, 1),
+        "pr_reduction_pct": pr_reduction_pct,
+        "harden_bundle_kb": harden_data.get("bundle_kb"),
+        "harden_reduction_pct": harden_data.get("context_reduction_pct"),
+        "failures": failures,
+        "passed": len(failures) == 0,
+    }
+
+
 def format_markdown(report: dict[str, Any]) -> str:
-    a, b, c = report["suite_a_scanner"], report["suite_b_router"], report["suite_c_validator"]
+    a, b, c, d = (
+        report["suite_a_scanner"],
+        report["suite_b_router"],
+        report["suite_c_validator"],
+        report["suite_d_scale"],
+    )
+    dt = d["timings_ms"]
     lines = [
         "# `sequrity` Offline Empirical Benchmark Report",
         "",
@@ -1064,9 +1755,10 @@ def format_markdown(report: dict[str, Any]) -> str:
         "",
         "| Suite | Scope | Key Metric | Status |",
         "|---|---|---|---|",
-        f"| **A. Static Scanner** | {a['cases']} realistic cases (24 vuln + 24 clean) | Precision **{a['precision_pct']}%** · Recall **{a['recall_pct']}%** · FP={a['fp']} · FN={a['fn']} ({a['elapsed_ms']}ms) | {'PASS' if a['passed'] else 'FAIL'} |",
+        f"| **A. Static Scanner** | {a['cases']} realistic cases ({a['vuln_cases']} vuln + {a['clean_cases']} clean) | Precision **{a['precision_pct']}%** · Recall **{a['recall_pct']}%** · FP={a['fp']} · FN={a['fn']} ({a['elapsed_ms']}ms) | {'PASS' if a['passed'] else 'FAIL'} |",
         f"| **B. Adaptive Router** | {b['scenarios']} multi-file repos & monorepo PR diff | Avg context reduction **-{b['avg_reduction_pct']}%** · 0 noisy-stack leaks | {'PASS' if b['passed'] else 'FAIL'} |",
         f"| **C. Findings Gate** | {c['cases']} valid + adversarial payloads | Adversarial catch rate **{c['catch_rate_pct']}%** ({c['adversarial_caught']}/{c['adversarial_total']}) | {'PASS' if c['passed'] else 'FAIL'} |",
+        f"| **D. Enterprise Scale** | {d['files']}-file 8-stack polyglot monorepo | `scan` **{dt['scan']}ms** (<2500ms) · Full **-{d['full_reduction_pct']}%** · PR **-{d['pr_reduction_pct']}%** · FP={d['false_positives']} | {'PASS' if d['passed'] else 'FAIL'} |",
         "",
         "## Suite B — Per-Repo Context Reduction & Routing",
         "",
@@ -1079,11 +1771,30 @@ def format_markdown(report: dict[str, Any]) -> str:
         lines.append(
             f"| `{r['id']}` | {r['modules']} | {r['grc']} | {r['bundle_kb']} KB | -{r['reduction_pct']}% | {pr_col} | {fw_col} |"
         )
+    lines.extend([
+        "",
+        "## Suite D — Enterprise 500-File Polyglot Monorepo Latency & Context Savings",
+        "",
+        "| Command | Wall-Clock (ms) | Key Output / Gate |",
+        "|---|---:|---|",
+        f"| `scan` | {dt['scan']} | {d['files_scanned']}/{d['files']} files, {d['false_positives']} FP (gate: `< 2500ms`, `0 FP`) |",
+        f"| `profile` | {dt['profile']} | {d['modules_routed']} routed modules across 8 stacks |",
+        f"| `bundle` | {dt['bundle']} | {d['bundle_kb']} KB (`-{d['full_reduction_pct']}%`, gate: `> 65%`) |",
+        f"| `pr-bundle` | {dt['pr_bundle']} | {d['pr_bundle_kb']} KB (`-{d['pr_reduction_pct']}%`, gate: `> 85%`) |",
+        f"| `doctor` | {dt['doctor']} | Read-only health check, 0 static leads |",
+        f"| `harden --dry-run` | {dt['harden_dry_run']} | {d['harden_bundle_kb']} KB (`-{d['harden_reduction_pct']}%`), 0 files written |",
+    ])
     return "\n".join(lines) + "\n"
 
 
 def format_text(report: dict[str, Any]) -> str:
-    a, b, c = report["suite_a_scanner"], report["suite_b_router"], report["suite_c_validator"]
+    a, b, c, d = (
+        report["suite_a_scanner"],
+        report["suite_b_router"],
+        report["suite_c_validator"],
+        report["suite_d_scale"],
+    )
+    dt = d["timings_ms"]
     lines = [
         "=== sequrity Offline Empirical Benchmark ===",
         f"Suite A (Static Scanner):   {a['cases']} cases | TP={a['tp']} FP={a['fp']} FN={a['fn']} TN={a['tn']} | "
@@ -1093,13 +1804,17 @@ def format_text(report: dict[str, Any]) -> str:
         f"{'PASS' if b['passed'] else 'FAIL'}",
         f"Suite C (Findings Gate):    {c['cases']} payloads | Adversarial catch={c['adversarial_caught']}/{c['adversarial_total']} "
         f"({c['catch_rate_pct']}%) | {'PASS' if c['passed'] else 'FAIL'}",
+        f"Suite D (Enterprise Scale): {d['files']} files (8 stacks) | scan={dt['scan']}ms profile={dt['profile']}ms "
+        f"bundle={dt['bundle']}ms pr-bundle={dt['pr_bundle']}ms doctor={dt['doctor']}ms harden-dry={dt['harden_dry_run']}ms | "
+        f"full=-{d['full_reduction_pct']}% pr=-{d['pr_reduction_pct']}% FP={d['false_positives']} | "
+        f"{'PASS' if d['passed'] else 'FAIL'}",
     ]
     for r in b["results"]:
         pr_s = f" | PR=-{r['pr_reduction_pct']}%" if r["pr_reduction_pct"] is not None else ""
         lines.append(
             f"  - {r['id']:<32} mods={r['modules']:<2} grc={r['grc']:<2} bundle={r['bundle_kb']:>5.1f}KB (-{r['reduction_pct']}%{pr_s})"
         )
-    for name, sec in (("A", a), ("B", b), ("C", c)):
+    for name, sec in (("A", a), ("B", b), ("C", c), ("D", d)):
         for fail in sec["failures"]:
             lines.append(f"  FAIL [Suite {name}]: {fail}")
     lines.append(f"OVERALL: {'PASS' if report['passed'] else 'FAIL'}")
@@ -1110,12 +1825,14 @@ def run_all() -> dict[str, Any]:
     a = run_suite_a()
     b = run_suite_b()
     c = run_suite_c()
+    d = run_suite_d()
     return {
         "cli_version": cli.CLI_VERSION,
         "suite_a_scanner": a,
         "suite_b_router": b,
         "suite_c_validator": c,
-        "passed": a["passed"] and b["passed"] and c["passed"],
+        "suite_d_scale": d,
+        "passed": a["passed"] and b["passed"] and c["passed"] and d["passed"],
     }
 
 

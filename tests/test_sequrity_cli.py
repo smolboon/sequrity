@@ -123,9 +123,9 @@ class TestPlaybookParser(unittest.TestCase):
         self.assertEqual(sorted(all_grc - cli_grc), [])
         self.assertEqual(sorted((cli_mods | cli_grc) - set(self.modules.keys())), [])
 
-    def test_all_36_scan_rules_map_to_real_playbook_modules(self) -> None:
+    def test_all_50_scan_rules_map_to_real_playbook_modules(self) -> None:
         catalog = cli.get_all_rule_catalog()
-        self.assertEqual(len(catalog), 36)
+        self.assertEqual(len(catalog), 50)
         for rid, meta in catalog.items():
             self.assertIn(meta["module"], self.modules, f"{rid} maps to missing module {meta['module']}")
 
@@ -363,7 +363,7 @@ class TestStaticPreScanner(unittest.TestCase):
             self.assertIn("sarif-2.1.0", sarif["$schema"])
             run0 = sarif["runs"][0]
             self.assertEqual(run0["tool"]["driver"]["name"], "sequrity_cli")
-            self.assertEqual(len(run0["tool"]["driver"]["rules"]), 36)
+            self.assertEqual(len(run0["tool"]["driver"]["rules"]), 50)
             self.assertEqual(len(run0["results"]), 1)
             r0 = run0["results"][0]
             self.assertEqual(r0["ruleId"], "SEQ-SQL-001")
@@ -766,7 +766,7 @@ class TestCLICommands(unittest.TestCase):
         parser = cli.build_parser()
         root_help = parser.format_help()
         self.assertIn("pr-bundle", root_help)
-        for subcmd in ("profile", "bundle", "pr-bundle", "scan", "explain", "init", "doctor", "slice", "list", "diff", "advise", "validate-findings"):
+        for subcmd in ("harden", "profile", "bundle", "pr-bundle", "scan", "explain", "init", "doctor", "report", "slice", "list", "diff", "advise", "validate-findings"):
             rc, out, _ = self._run_cli([subcmd, "--help"])
             self.assertEqual(rc, 0, f"--help failed for {subcmd}")
             self.assertIn(subcmd, out)
@@ -790,7 +790,7 @@ class TestCLICommands(unittest.TestCase):
     def test_explain_list_single_and_with_module(self) -> None:
         rc_ls, out_ls, _ = self._run_cli(["explain", "--list"])
         self.assertEqual(rc_ls, 0)
-        self.assertIn("(36)", out_ls)
+        self.assertIn("(50)", out_ls)
         self.assertIn("SEQ-AI-001", out_ls)
 
         rc_one, out_one, _ = self._run_cli(["explain", "SEQ-AI-001", "--with-module", "--playbook", str(PLAYBOOK)])

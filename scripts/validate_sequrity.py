@@ -15,7 +15,7 @@ Verifies:
 11. Prose `§X.Y` cross-reference integrity across sequrity.md and sequrity-lite.md (0 dangling section IDs)
 12. CLI 100% security + 36/36 GRC routing coverage & 0-finding repo self-scan dogfooding
 13. Reusable action.yml & .pre-commit-hooks.yaml YAML, bash syntax, executable check, and zero input shell-interpolation audit
-14. All 36 CLI static pre-scanner rules map to real sequrity.md modules and pass 20 KB ReDoS latency (<50ms)
+14. All 50 CLI static pre-scanner rules map to real sequrity.md modules and pass 20 KB ReDoS latency (<50ms)
 15. §2.2 and §2.3 reject offensive procedure phrases and keep defensive control markers
 16. §2.8 exists, stays inside 6 KB / 1,500 tokens, and contains no Controls line; §4.10 and §6.7–§6.9 reference §2.8
 17. Prompt G references §2.8 and §2.6, names pass/finding/inconclusive/error, and stays defensive; lite carries the same prompt
@@ -23,6 +23,7 @@ Verifies:
 19. §2.9 exists, stays inside 14 KB / 3,500 tokens, contains no Controls line or rg commands, and keeps required multi-pass/threat-model/verification markers
 20. FRAMEWORK_DEFAULTS entries map to real sequrity.md modules with non-empty files/defaults, and validate_findings_document enforces the needs_validation severity guard
 21. Part 9A.0/9B.0/9C.0 and sequrity-lite.md carry explicit `Verified As Of: YYYY-MM` regulatory freshness stamps
+22. Packaging & version sync: CLI_VERSION == pyproject.toml version == _build_backend.py VERSION, zero dependencies, console script, and PEP 517 hooks
 """
 from __future__ import annotations
 
@@ -646,7 +647,7 @@ def verify_cli_routing_rules_and_self_scan(
     if invalid_ids:
         errors.append(f"sequrity_cli.py routes nonexistent section ID(s): {invalid_ids}")
 
-    # Check 14: Verify every rule in the 36-rule catalog maps to a real sequrity.md module + ReDoS safety
+    # Check 14: Verify every rule in the 40-rule catalog maps to a real sequrity.md module + ReDoS safety
     catalog = cli.get_all_rule_catalog()
     for rid, meta in catalog.items():
         if meta["module"] not in modules:
@@ -693,6 +694,239 @@ def verify_part9_freshness_stamps(
         if not _FRESHNESS_STAMP_RE.search(lite.read_text(encoding="utf-8")):
             errors.append("Check 21: sequrity-lite.md missing explicit `**Verified As Of:** `YYYY-MM`` regulatory freshness stamp")
     return checked
+
+
+_REQUIRED_PEP517_HOOKS = ("build_wheel", "build_sdist", "build_editable")
+_EXPECTED_CONSOLE_SCRIPT = "sequrity.__main__:main"
+
+
+def _strip_toml_comment(line: str) -> str:
+    in_single = False
+    in_double = False
+    escaped = False
+    for idx, ch in enumerate(line):
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_double:
+            escaped = True
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == "#" and not in_single and not in_double:
+            return line[:idx]
+    return line
+
+
+def _bracket_balance(text: str) -> int:
+    in_single = False
+    in_double = False
+    escaped = False
+    delta = 0
+    for ch in text:
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\" and in_double:
+            escaped = True
+            continue
+        if ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "'" and not in_double:
+            in_single = not in_single
+        elif not in_single and not in_double:
+            if ch == "[":
+                delta += 1
+            elif ch == "]":
+                delta -= 1
+    return delta
+
+
+def _parse_pyproject_toml_fallback(text: str) -> tuple[dict[str, object] | None, str | None]:
+    """Python 3.10 stdlib fallback for pyproject.toml packaging fields."""
+    data: dict[str, object] = {}
+    section_path: tuple[str, ...] = ()
+    lines = text.splitlines()
+    idx = 0
+    while idx < len(lines):
+        raw = _strip_toml_comment(lines[idx]).strip()
+        idx += 1
+        if not raw:
+            continue
+        if raw.startswith("[") and raw.endswith("]") and not raw.startswith("[["):
+            section_path = tuple(part.strip().strip('"').strip("'") for part in raw[1:-1].split("."))
+            cursor = data
+            for part in section_path:
+                nxt = cursor.setdefault(part, {})
+                if not isinstance(nxt, dict):
+                    return None, f"TOML table conflict at {'.'.join(section_path)}"
+                cursor = nxt
+            continue
+        if "=" not in raw:
+            continue
+        key_raw, val_raw = raw.split("=", 1)
+        key = key_raw.strip().strip('"').strip("'")
+        val = val_raw.strip()
+        if val.startswith("["):
+            buf = [val]
+            depth = _bracket_balance(val)
+            while depth > 0 and idx < len(lines):
+                nxt_line = _strip_toml_comment(lines[idx]).strip()
+                idx += 1
+                if not nxt_line:
+                    continue
+                buf.append(nxt_line)
+                depth += _bracket_balance(nxt_line)
+            val = " ".join(buf)
+        if section_path in (("project",), ("project", "scripts"), ("build-system",)) and key in (
+            "version",
+            "dependencies",
+            "sequrity",
+            "requires",
+        ):
+            try:
+                parsed_val = ast.literal_eval(val)
+            except (SyntaxError, ValueError) as exc:
+                return None, f"invalid TOML literal for {'.'.join((*section_path, key))}: {exc}"
+            cursor = data
+            for part in section_path:
+                nxt = cursor.setdefault(part, {})
+                if not isinstance(nxt, dict):
+                    return None, f"TOML table conflict at {'.'.join(section_path)}"
+                cursor = nxt
+            cursor[key] = parsed_val
+    return data, None
+
+
+def _load_pyproject_toml(text: str) -> tuple[dict[str, object] | None, str | None]:
+    try:
+        import tomllib  # Python 3.11+
+
+        return dict(tomllib.loads(text)), None
+    except ModuleNotFoundError:
+        return _parse_pyproject_toml_fallback(text)
+    except Exception as exc:
+        return None, str(exc)
+
+
+def _extract_top_level_str_const(tree: ast.Module, name: str) -> str | None:
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id == name:
+                    if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                        return node.value.value
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name) and node.target.id == name:
+                if isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                    return node.value.value
+    return None
+
+
+def verify_packaging_and_version_sync(errors: list[str], root: Path | None = None) -> str:
+    """Check 22: Verify CLI/pyproject/_build_backend version sync, zero deps, console script, and PEP 517 hooks."""
+    base = ROOT if root is None else root
+    pyproject_path = base / "pyproject.toml"
+    backend_path = base / "_build_backend.py"
+    cli_path = base / "scripts" / "sequrity_cli.py"
+
+    # Temp gate copies (e.g. tests/test_seen_to_fail.py) omit packaging files; skip cleanly there.
+    if root is not None and not pyproject_path.is_file() and not backend_path.is_file():
+        return "skipped"
+
+    start_errs = len(errors)
+
+    cli_version: str | None = None
+    if not cli_path.is_file():
+        errors.append("Check 22: scripts/sequrity_cli.py is missing")
+    else:
+        try:
+            cli_ast = ast.parse(cli_path.read_text(encoding="utf-8"), filename=str(cli_path))
+        except SyntaxError as exc:
+            errors.append(f"Check 22: scripts/sequrity_cli.py syntax error: {exc}")
+        else:
+            cli_version = _extract_top_level_str_const(cli_ast, "CLI_VERSION")
+            if not cli_version:
+                errors.append("Check 22: CLI_VERSION constant not found in scripts/sequrity_cli.py")
+
+    pyproject_version: str | None = None
+    if not pyproject_path.is_file():
+        errors.append("Check 22: pyproject.toml is missing")
+    else:
+        pyproject_data, toml_err = _load_pyproject_toml(pyproject_path.read_text(encoding="utf-8"))
+        if toml_err or not isinstance(pyproject_data, dict):
+            errors.append(f"Check 22: pyproject.toml parse error: {toml_err or 'invalid TOML root'}")
+        else:
+            project = pyproject_data.get("project")
+            if not isinstance(project, dict):
+                errors.append("Check 22: pyproject.toml missing [project] table")
+            else:
+                ver = project.get("version")
+                if not isinstance(ver, str) or not ver.strip():
+                    errors.append("Check 22: pyproject.toml missing non-empty [project].version")
+                else:
+                    pyproject_version = ver.strip()
+
+                if "dependencies" not in project:
+                    errors.append("Check 22: pyproject.toml missing explicit `dependencies = []` (zero-dep invariant)")
+                else:
+                    deps = project.get("dependencies")
+                    if not isinstance(deps, list) or len(deps) != 0:
+                        errors.append(
+                            f"Check 22: pyproject.toml [project].dependencies must be empty [] (zero-dep invariant), got {deps!r}"
+                        )
+
+                scripts_tbl = project.get("scripts")
+                if not isinstance(scripts_tbl, dict):
+                    errors.append("Check 22: pyproject.toml missing [project.scripts] table")
+                else:
+                    ep = scripts_tbl.get("sequrity")
+                    if ep != _EXPECTED_CONSOLE_SCRIPT:
+                        errors.append(
+                            f"Check 22: pyproject.toml [project.scripts].sequrity must be {_EXPECTED_CONSOLE_SCRIPT!r}, got {ep!r}"
+                        )
+
+            build_sys = pyproject_data.get("build-system")
+            if isinstance(build_sys, dict) and "requires" in build_sys:
+                reqs = build_sys.get("requires")
+                if not isinstance(reqs, list) or len(reqs) != 0:
+                    errors.append(
+                        f"Check 22: pyproject.toml [build-system].requires must be empty [] (zero-dep build), got {reqs!r}"
+                    )
+
+    backend_version: str | None = None
+    if not backend_path.is_file():
+        errors.append("Check 22: _build_backend.py is missing")
+    else:
+        try:
+            backend_ast = ast.parse(backend_path.read_text(encoding="utf-8"), filename=str(backend_path))
+        except SyntaxError as exc:
+            errors.append(f"Check 22: _build_backend.py syntax error: {exc}")
+        else:
+            backend_version = _extract_top_level_str_const(backend_ast, "VERSION")
+            if not backend_version:
+                errors.append("Check 22: VERSION constant not found in _build_backend.py")
+            top_funcs = {
+                node.name
+                for node in backend_ast.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            }
+            missing_hooks = [hook for hook in _REQUIRED_PEP517_HOOKS if hook not in top_funcs]
+            if missing_hooks:
+                errors.append(f"Check 22: _build_backend.py missing required PEP 517 hook(s): {missing_hooks}")
+
+    if cli_version and pyproject_version and pyproject_version != cli_version:
+        errors.append(
+            f"Check 22: version mismatch between pyproject.toml ({pyproject_version!r}) and scripts/sequrity_cli.py CLI_VERSION ({cli_version!r})"
+        )
+    if cli_version and backend_version and backend_version != cli_version:
+        errors.append(
+            f"Check 22: version mismatch between _build_backend.py VERSION ({backend_version!r}) and scripts/sequrity_cli.py CLI_VERSION ({cli_version!r})"
+        )
+
+    return "ok" if len(errors) == start_errs else "fail"
 
 
 def verify_framework_defaults_and_findings_validator(
@@ -1274,7 +1508,7 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
     # 15. §2.2/§2.3 and the lite control subsection reject offensive procedure phrases
     defensive_sections_checked = verify_defensive_section_phrases(modules, errors, lite_doc)
 
-    # 12 & 14. CLI 100% routing coverage, all 36 rules verified, ReDoS check & repo self-scan dogfooding
+    # 12 & 14. CLI 100% routing coverage, all 50 rules verified, ReDoS check & repo self-scan dogfooding
     scan_rules_count, max_scan_ms = verify_cli_routing_rules_and_self_scan(modules, errors, tree)
 
     # 16. §4.10 / §8.3 are in the Part 10.1 cross-walk, and rule tags are a subset of that module's claims
@@ -1289,6 +1523,9 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
     # 21. Part 9A.0/9B.0/9C.0 and lite regulatory freshness stamps
     freshness_checked = verify_part9_freshness_stamps(modules, errors, lite_doc)
 
+    # 22. Packaging & version sync across scripts/sequrity_cli.py, pyproject.toml, and _build_backend.py
+    pkg_sync_status = verify_packaging_and_version_sync(errors, root)
+
     if report:
         rg_ver = ripgrep_version()
         print(
@@ -1299,7 +1536,7 @@ def run_checks(root: Path | None = None, *, report: bool = False) -> list[str]:
             f"regex={regex_count} ({max_redos_ms:.2f}ms) | scan_rules={scan_rules_count} ({max_scan_ms:.2f}ms) | "
             f"fw_defaults={fw_defaults_count} | grc_freshness={freshness_checked}/4 | "
             f"lite={lite_lines}L (~{lite_toks:,} tok) | workflows={wf_count} | integrations={integrations_checked} | "
-            f"defensive_sections={defensive_sections_checked} | errors={len(errors)}"
+            f"defensive_sections={defensive_sections_checked} | pkg_sync={pkg_sync_status} | errors={len(errors)}"
         )
         if errors:
             for e in errors:

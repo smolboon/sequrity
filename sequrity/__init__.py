@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -25,7 +26,12 @@ def load_cli() -> ModuleType:
     if spec is None or spec.loader is None:
         raise ImportError(f"unable to load sequrity CLI from {target}")
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    sys.modules["sequrity._loaded_cli"] = mod
+    try:
+        spec.loader.exec_module(mod)
+    except Exception:
+        sys.modules.pop("sequrity._loaded_cli", None)
+        raise
     _CLI_MOD = mod
     return mod
 

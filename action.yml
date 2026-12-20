@@ -1,5 +1,5 @@
 name: "Sequrity — Repo-Adaptive Security & Compliance Gate"
-description: "Zero-dependency deterministic security pre-scanner (36 ReDoS-safe rules, redacted SARIF 2.1.0) and tailored LLM audit/PR bundle generator."
+description: "Zero-dependency deterministic security pre-scanner (50 ReDoS-safe rules, Python AST, redacted SARIF 2.1.0) and tailored LLM audit/PR bundle generator."
 branding:
   icon: "shield"
   color: "green"
@@ -57,6 +57,14 @@ inputs:
     description: "Path to write tailored Markdown bundle when mode is pr-gate or bundle"
     required: false
     default: "sequrity-bundle.md"
+  baseline-file:
+    description: "Optional path to a sequrity baseline JSON file (--baseline); suppresses baselined legacy findings from gating while still blocking new findings"
+    required: false
+    default: ""
+  report-file:
+    description: "Optional path to write a self-contained HTML security dashboard report via sequrity report (empty string disables HTML report output)"
+    required: false
+    default: ""
   write-summary:
     description: "Append Markdown scan summary to GITHUB_STEP_SUMMARY (true/false)"
     required: false
@@ -81,6 +89,9 @@ outputs:
   bundle-file:
     description: "Path to generated tailored Markdown bundle (if written)"
     value: ${{ steps.run-sequrity.outputs.bundle-file }}
+  report-file:
+    description: "Path to generated HTML security dashboard report (if written)"
+    value: ${{ steps.run-sequrity.outputs.report-file }}
   verdict:
     description: "Gate verdict: PASS, BLOCK, or INCONCLUSIVE. INCONCLUSIVE is not a pass; the step exits 2 unless allow-inconclusive is true. Exit 3 is a usage or infrastructure error and may leave this output unset."
     value: ${{ steps.run-sequrity.outputs.verdict }}
@@ -107,6 +118,8 @@ runs:
         INPUT_IGNORE_RULES: ${{ inputs.ignore-rules }}
         INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
         INPUT_BUNDLE_FILE: ${{ inputs.bundle-file }}
+        INPUT_BASELINE_FILE: ${{ inputs.baseline-file }}
+        INPUT_REPORT_FILE: ${{ inputs.report-file }}
         INPUT_WRITE_SUMMARY: ${{ inputs.write-summary }}
       run: |
         python3 - <<'PY'
@@ -161,6 +174,8 @@ runs:
         ignore_rules = (os.environ.get("INPUT_IGNORE_RULES") or "").strip()
         sarif_file = (os.environ.get("INPUT_SARIF_FILE") or "").strip()
         bundle_file = (os.environ.get("INPUT_BUNDLE_FILE") or "").strip()
+        baseline_file = (os.environ.get("INPUT_BASELINE_FILE") or "").strip()
+        report_file = (os.environ.get("INPUT_REPORT_FILE") or "").strip()
 
         diff_scoped = changed_only or mode == "pr-gate"
         scan_flags = ["--fail-on", fail_on]
@@ -174,6 +189,8 @@ runs:
             scan_flags.append("--exclude-tests")
         if ignore_rules:
             scan_flags.extend(["--ignore-rules", ignore_rules])
+        if baseline_file:
+            scan_flags.extend(["--baseline", baseline_file])
 
         def run_cli(args):
             result = subprocess.run(args, capture_output=True, text=True)
@@ -194,9 +211,13 @@ runs:
         p0 = int(data["by_severity"]["P0"])
         p1 = int(data["by_severity"]["P1"])
         p2 = int(data["by_severity"]["P2"])
+        extra = ""
+        if isinstance(data.get("new_findings"), list):
+            b_cnt = len(data.get("baselined_findings") or [])
+            extra = f" new={len(data['new_findings'])} baselined={b_cnt}"
         print(
             f"sequrity action ({mode}): files={data['files_scanned']} findings={total} "
-            f"(P0={p0}, P1={p1}, P2={p2}) outcome={data.get('outcome', '')}"
+            f"(P0={p0}, P1={p1}, P2={p2}){extra} outcome={data.get('outcome', '')}"
         )
 
         # 2. Emit SARIF 2.1.0 if requested. Inconclusive runs still write the file.
@@ -234,6 +255,41 @@ runs:
                 raise SystemExit(3)
             written_bundle = bundle_file
 
+        # 3b. Emit self-contained HTML security report if requested
+        written_report = ""
+        if report_file:
+            rep_help = subprocess.run(
+                [sys.executable, cli, "report", "--help"],
+                capture_output=True,
+                text=True,
+            )
+            if rep_help.returncode != 0:
+                print("::warning::sequrity: report subcommand is not available in this CLI build; skipping report-file")
+            else:
+                help_txt = (rep_help.stdout or "") + "\n" + (rep_help.stderr or "")
+                rep_cmd = [sys.executable, cli, "report", target, "-o", report_file]
+                if diff_scoped and "--changed-only" in help_txt:
+                    rep_cmd.append("--changed-only")
+                    if base_ref and "--base" in help_txt:
+                        rep_cmd.extend(["--base", base_ref])
+                    if include_untracked and "--include-untracked" in help_txt:
+                        rep_cmd.append("--include-untracked")
+                if exclude_tests and "--exclude-tests" in help_txt:
+                    rep_cmd.append("--exclude-tests")
+                if ignore_rules and "--ignore-rules" in help_txt:
+                    rep_cmd.extend(["--ignore-rules", ignore_rules])
+                if baseline_file and "--baseline" in help_txt:
+                    rep_cmd.extend(["--baseline", baseline_file])
+                if org_tier and "--org-tier" in help_txt:
+                    rep_cmd.extend(["--org-tier", org_tier])
+                if jurisdictions and "--jurisdictions" in help_txt:
+                    rep_cmd.extend(["--jurisdictions", jurisdictions])
+                r_rep = run_cli(rep_cmd)
+                if r_rep.returncode not in (0, 1, 2):
+                    print(f"::error::sequrity report failed with exit {r_rep.returncode}")
+                    raise SystemExit(3)
+                written_report = report_file
+
         # 4. Append Markdown summary to GITHUB_STEP_SUMMARY
         if write_summary and os.environ.get("GITHUB_STEP_SUMMARY"):
             r_md = run_cli([sys.executable, cli, "scan", target, "--format", "markdown", *scan_flags])
@@ -245,10 +301,15 @@ runs:
 
         # 5. Verdict. A blocking finding outranks inconclusive. Inconclusive is never PASS.
         sev_rank = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+        gate_findings = (
+            data["new_findings"]
+            if isinstance(data.get("new_findings"), list)
+            else (data.get("findings") or [])
+        )
         blocked = False
         if fail_on in sev_rank:
             thresh = sev_rank[fail_on]
-            blocked = any(sev_rank.get(f.get("severity"), 9) <= thresh for f in data.get("findings") or [])
+            blocked = any(sev_rank.get(f.get("severity"), 9) <= thresh for f in gate_findings)
         inconclusive = (not blocked) and (
             data.get("outcome") == "inconclusive"
             or bool(data.get("self_diff"))
@@ -272,11 +333,20 @@ runs:
                 of.write(f"p2-count={p2}\n")
                 of.write(f"sarif-file={written_sarif}\n")
                 of.write(f"bundle-file={written_bundle}\n")
+                of.write(f"report-file={written_report}\n")
                 of.write(f"verdict={verdict}\n")
 
         detail = data.get("outcome_detail") or "INCONCLUSIVE — 0 files scanned (Not Tested)"
         if blocked:
-            print(f"::error::sequrity gate blocked (fail-on={fail_on}): P0={p0}, P1={p1}, P2={p2}")
+            if isinstance(data.get("baseline"), dict) and isinstance(data["baseline"].get("new_by_severity"), dict):
+                nsev = data["baseline"]["new_by_severity"]
+                print(
+                    f"::error::sequrity gate blocked (fail-on={fail_on}): "
+                    f"new P0={int(nsev.get('P0', 0))}, P1={int(nsev.get('P1', 0))}, P2={int(nsev.get('P2', 0))} "
+                    f"(total P0={p0}, P1={p1}, P2={p2})"
+                )
+            else:
+                print(f"::error::sequrity gate blocked (fail-on={fail_on}): P0={p0}, P1={p1}, P2={p2}")
         elif inconclusive and allow_inconclusive:
             print(f"::warning::sequrity inconclusive (allow-inconclusive=true): {detail}")
         elif inconclusive:
