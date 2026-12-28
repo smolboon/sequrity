@@ -1,6 +1,7 @@
 # `sequrity`
 
 [![Validate sequrity.md](https://github.com/smolboon/sequrity/actions/workflows/validate-playbook.yml/badge.svg)](https://github.com/smolboon/sequrity/actions/workflows/validate-playbook.yml)
+&nbsp; **[sequrity.si](https://sequrity.si)** · [50 Rules](https://sequrity.si/rules) · [36 Frameworks](https://sequrity.si/frameworks) · [Sample HTML Report](https://sequrity.si/demo-report)
 
 > **100% LLM-Agnostic, Repo-Adaptive Security & Compliance Playbook Suite ([`sequrity.md`](./sequrity.md), [`sequrity-lite.md`](./sequrity-lite.md), [`scripts/sequrity_cli.py`](./scripts/sequrity_cli.py), [`action.yml`](./action.yml), and [`.pre-commit-hooks.yaml`](./.pre-commit-hooks.yaml)) to Make Any Repository Secure, Exploit-Free & Audit-Ready.**
 
