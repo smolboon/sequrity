@@ -152,6 +152,7 @@ SELF_DESCRIBING_FILES = {
 }
 SELF_DESCRIBING_PATHS = {
     ".github/workflows/validate-playbook.yml",
+    "scripts/build_site.py",
 }
 TEST_PATH_PARTS = {"tests", "test", "__tests__", "spec", "specs", "fixtures", "__fixtures__", "testdata"}
 MAX_SCAN_BYTES = 512_000

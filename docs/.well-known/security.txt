@@ -1,0 +1,5 @@
+Contact: mailto:hello@sequrity.si
+Expires: 2027-12-28T00:00:00.000Z
+Preferred-Languages: en
+Canonical: https://sequrity.si/.well-known/security.txt
+Policy: https://github.com/smolboon/sequrity/blob/main/README.md
